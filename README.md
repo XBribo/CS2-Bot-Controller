@@ -46,7 +46,7 @@ Use player slots (`0–63`).
 | `bc_unbuy_all` | Remove all buy plans |
 | `bc_profile <slot>` | Show profile and weapon preferences |
 
-To lock a bot’s aim or restrict its weapon selection:
+In these examples, `1` is the bot's player slot and `slot3` is its weapon slot:
 
 ```text
 bc_lock aim 1

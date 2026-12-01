@@ -4,7 +4,7 @@ CounterStrikeSharp and SwiftlyS2 plugins share the `botcontroller:api` interface
 
 ## Plugin integration
 
-Reference the release's `BotControllerApi.dll`, not the provider. Use the contract, native plugin and provider from the same release. Do not bundle a second copy of the DLL.
+Reference `BotControllerApi.dll` from the same release as the native plugin and provider. Set `Private` to `false` so your plugin uses the server's copy.
 
 ```xml
 <Reference Include="BotControllerApi">
@@ -59,20 +59,6 @@ Check `_bots` before use and release it on provider unload.
 
 [`IBotControllerApi`](csharp/BotControllerApi/IBotControllerApi.cs) defines the methods; [Types.cs](csharp/BotControllerApi/Types.cs) defines the shared types. Slots are player slots (0–63), not user IDs.
 
-| Area | Members |
-| --- | --- |
-| Locks | `Lock`, `Unlock`, `UnlockAll`, `IsLocked`, `GetWeaponLock` |
-| Recording | `StartRecord`, `StopRecord`, `RecordedTickCount`, `GetRecordedMotion`, `GetRecordedMotionExtended`, `GetRecordedInputHistory` |
-| Replay data | `SetReplayPawn`, `LoadReplay`, `TransferRecordingToReplay` |
-| Replay control | `StartReplay`, `StopReplay`, `ReplayCursor`, `ReplayTotal`, `IsReplaying`, `TryGetReplayTick` |
-| Weapons | `SwitchBotWeapon`, `BotActiveWeaponDef` |
-| Buttons | `InjectUsercmd`, `CancelUsercmdInjection` |
-| Movement | `StartUsercmdMovement`, `UpdateUsercmdMovement`, `CancelUsercmdMovement` |
-| Suppression | `SuppressUsercmd`, `StartUsercmdSuppression`, `CancelUsercmdSuppression` |
-| Bot profile | `GetBotProfile`, `GetBotProfileName`, `SetBotProfile` |
-| Buy plans | `SetBuyPlan`, `SetBuySkip`, `ClearBuyPlan`, `ClearAllBuyPlans`, `BuyPlanItemCount` |
-| Voice | `CanSendVoice`, `GetVoiceStatus`, `SendVoiceFrame` |
-
 - **Locks:** `Aim` freezes aim; `All` pauses bot AI, not physics. For a weapon lock, pass a `LockTarget` (`Slot1`–`Slot5`) and query it with `GetWeaponLock`.
 - **Input:** Button masks use engine `IN_*` values. `InjectUsercmd` returns a positive token or `-1` on failure. A zero duration presses for one command. Persistent movement and suppression use cancellation tokens; movement is clamped to `[-1, 1]`. Replay clears injected controls and rejects new ones.
 - **Buy plans:** `BuyPlanItemCount` returns `-1` for no plan, `0` to skip buying, or the number of items.
@@ -94,7 +80,9 @@ bool StartBotReplay(IBotControllerApi api, int source, int target, nint targetPa
 
 For file storage, copy ticks, subticks and commands with `GetRecordedMotionExtended`. Pass those buffers to `LoadReplay` before `StartReplay`. Optional input history comes from `GetRecordedInputHistory`; keep it with its original recording and matching provider build. The bundled provider uses [Brotli JSON](csharp/BotControllerImpl/MotionRecording.cs).
 
-Call engine methods on the game thread. Stopped-buffer copies and `LoadReplay` can run on a worker. Finish copying before restarting a recording. A pawn change or disconnect ends the session; register the new pawn before restarting. Match recording and replay tickrates (64 for the bundled providers). Stopping replay does not clear independent locks.
+Call engine methods on the game thread. Once recording stops, a worker can copy its buffers or call `LoadReplay`. Finish copying before starting the next recording.
+
+A pawn change or disconnect ends the session. Register the new pawn before restarting. Use the same tickrate for recording and replay (64 for the bundled providers). Independent locks stay in place when replay stops.
 
 ## Build from source
 
