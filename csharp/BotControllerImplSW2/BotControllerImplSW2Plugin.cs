@@ -156,14 +156,29 @@ public partial class BotControllerImplSW2Plugin(ISwiftlyCore core) : BasePlugin(
         context.Reply(Tag(Sessions.StopRecord(player.Slot, player.SteamID)));
     }
 
-    // Loads a recording for the target slot.
     [Command("replay")]
     public void OnReplay(ICommandContext context)
     {
         var player = context.Sender;
         if (player is not { IsValid: true }) return;
         if (!CanExecuteReplayCommand(context, player)) return;
-        if (context.Args.Length is < 1 or > 2 || !int.TryParse(context.Args[0], out int slot))
+        if (context.Args.Length == 0)
+        {
+            var bots = Core.PlayerManager.GetBots()
+                .Where(p => p.IsValid && !p.Controller.IsHLTV)
+                .OrderBy(p => p.Slot).ToArray();
+            if (bots.Length == 0)
+            {
+                context.Reply(Tag("No bots connected."));
+                return;
+            }
+            context.Reply(Tag($"Connected bots ({bots.Length}):"));
+            foreach (var bot in bots)
+                context.Reply($"Slot {bot.Slot}: {bot.Name}");
+            context.Reply(Tag("Usage: !replay <slot> [fileName]"));
+            return;
+        }
+        if (context.Args.Length > 2 || !int.TryParse(context.Args[0], out int slot))
         {
             context.Reply(Tag("Usage: !replay <slot> [fileName]"));
             return;

@@ -180,13 +180,28 @@ public partial class BotControllerPlugin : BasePlugin
         cmd.ReplyToCommand($"[BotController] {Sessions.StopRecord(player.Slot, player.SteamID)}");
     }
 
-    // Loads a recording for the target slot.
-    [ConsoleCommand("css_replay", "Replay a recording: !replay <slot> [fileName]")]
-    [CommandHelper(minArgs: 1, usage: "<slot> [fileName]", whoCanExecute: CommandUsage.CLIENT_ONLY)]
+    [ConsoleCommand("css_replay", "List connected bots with !replay or play a recording with !replay <slot> [fileName]")]
+    [CommandHelper(whoCanExecute: CommandUsage.CLIENT_ONLY)]
     public void OnReplay(CCSPlayerController? player, CommandInfo cmd)
     {
         if (_api == null || player == null || !player.IsValid) return;
         if (!CanExecuteReplayCommand(player, cmd)) return;
+        if (cmd.ArgCount == 1)
+        {
+            var bots = Utilities.GetPlayers()
+                .Where(p => p.IsValid && p.IsBot && !p.IsHLTV)
+                .OrderBy(p => p.Slot).ToArray();
+            if (bots.Length == 0)
+            {
+                cmd.ReplyToCommand("[BotController] No bots connected.");
+                return;
+            }
+            cmd.ReplyToCommand($"[BotController] Connected bots ({bots.Length}):");
+            foreach (var bot in bots)
+                cmd.ReplyToCommand($"Slot {bot.Slot}: {bot.PlayerName}");
+            cmd.ReplyToCommand("[BotController] Usage: !replay <slot> [fileName]");
+            return;
+        }
         if (cmd.ArgCount > 3 || !int.TryParse(cmd.GetArg(1), out int slot))
         {
             cmd.ReplyToCommand("[BotController] Usage: !replay <slot> [fileName]");
