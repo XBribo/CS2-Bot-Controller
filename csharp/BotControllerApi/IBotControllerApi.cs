@@ -4,7 +4,6 @@ namespace BotControllerApi
 {
     public interface IBotControllerApi
     {
-        // Supported API contract version.
         int ApiVersion { get; }
 
         // ---- locks ----
@@ -27,43 +26,24 @@ namespace BotControllerApi
 
         // ---- recording ----
 
-        bool StartRecord(int slot);
+        bool StartRecord(int slot, RecordStart start = default);
+
+        bool IsRecording(int slot);
 
         bool StopRecord(int slot);
 
         int RecordedTickCount(int slot);
 
-        // Copies recorded ticks and subticks.
-        (ReplayTick[] ticks, SubtickMove[] subs) GetRecordedMotion(int slot);
-
-        // Copies aligned tick, subtick, and command buffers.
-        (ReplayTick[] ticks, SubtickMove[] subs, ReplayCommandFrame[] commands)
-            GetRecordedMotionExtended(int slot);
-
-        // Optional input history.
-        byte[] GetRecordedInputHistory(int slot);
+        // Copies completed frames.
+        RecordingClip? GetClip(int slot, int? frames = null);
 
         // ---- replay ----
 
-        // Loads tick, subtick, and command buffers.
-        bool LoadReplay(
-            int slot,
-            ReplayTick[] ticks,
-            SubtickMove[] subs,
-            ReplayCommandFrame[] commands);
+        bool LoadReplay(int slot, RecordingClip clip);
 
-        // Loads buffers with optional input history.
-        bool LoadReplay(
-            int slot,
-            ReplayTick[] ticks,
-            SubtickMove[] subs,
-            ReplayCommandFrame[] commands,
-            byte[]? inputHistory = null);
-
-        // Transfers recorded buffers to a replay slot.
         bool TransferRecordingToReplay(int srcSlot, int dstSlot);
 
-        // Registers the current native Pawn.
+        // Registers the current pawn.
         bool SetReplayPawn(int slot, nint pawn);
 
         bool StartReplay(int slot, bool loop = false);
@@ -76,7 +56,7 @@ namespace BotControllerApi
 
         bool IsReplaying(int slot);
 
-        // Last completed frame; starts with frame 0.
+        // Last completed frame, initially zero.
         bool TryGetReplayTick(int slot, out ReplayTick tick);
 
         // ---- weapons ----
@@ -146,9 +126,6 @@ namespace BotControllerApi
         int BuyPlanItemCount(int slot);
 
         // ---- voice ----
-
-        // Checks voice availability.
-        bool CanSendVoice();
 
         // Returns 0 when ready; negative values report setup errors.
         int GetVoiceStatus();

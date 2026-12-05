@@ -71,18 +71,21 @@ internal sealed class RecordingSessions(
             return "No recording.";
         _recordingFiles.Remove(slot);
         BotController.StopRecord(slot);
+        var clip = BotController.NativeClip.Acquire(slot, 0);
+        if (clip is null) return "Nothing recorded.";
         ulong mapGeneration = _mapGeneration;
         _savingSlots.Add(slot);
         _jobs.Add(Task.Run(() =>
         {
             try
             {
-                int saved = MotionStore.SaveToFile(slot, recording.File, Tickrate);
+                using var owner = clip;
+                int saved = MotionStore.SaveToFile(owner, recording.File, Tickrate);
                 _completedJobs.Enqueue(() =>
                 {
                     _savingSlots.Remove(slot);
                     if (mapGeneration != _mapGeneration) return;
-                    notify(slot, steamId, saved > 0 ? $"Saved {saved} ticks." : "Nothing recorded.");
+                    notify(slot, steamId, $"Saved {saved} ticks.");
                 });
             }
             catch (Exception ex)
@@ -116,7 +119,7 @@ internal sealed class RecordingSessions(
             {
                 MotionRecording rec = MotionStore.LoadFromFile(file);
                 bool loaded = rec.Ticks.Length > 0 && BotController.LoadReplay(
-                    slot, rec.Ticks, rec.Subticks, rec.Commands, rec.InputHistory, generation);
+                    slot, new RecordingClip(rec.Ticks, rec.Subticks, rec.Commands, rec.InputHistory), generation);
                 _completedJobs.Enqueue(() =>
                 {
                     if (!_loadingSlots.TryGetValue(slot, out ulong current) || current != generation) return;

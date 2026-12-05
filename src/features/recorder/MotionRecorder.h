@@ -5,8 +5,10 @@
 #include "cs_usercmd.pb.h"
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace cs2bc {
 // Pawn state at command entry and completion.
@@ -154,7 +156,26 @@ struct ReplayCommandFrame
 };
 
 // ---- recording ----
-bool StartRecord(int slot); // clears old buffer, begins capture
+enum class RecordStart
+{
+    Normal,
+    KeepLast,
+    StopAfter,
+    FromBuffer
+};
+struct RecordingClip
+{
+    std::vector<ReplayTick> ticks;
+    std::vector<SubtickMove> subs;
+    std::vector<ReplayCommandFrameData> commands;
+    std::vector<uint8_t> inputHistory;
+
+    void
+    Append(const ReplayTick& tick, const ReplayCommandFrameData& command, std::span<const SubtickMove> moves, const std::string& history);
+};
+bool StartRecord(int slot, RecordStart start = RecordStart::Normal, int frames = 0);
+// Zero selects all completed frames.
+std::shared_ptr<const RecordingClip> GetClip(int slot, int frames);
 bool StopRecord(int slot); // stops
 bool IsRecording(int slot);
 // Checks for active recordings.

@@ -2,6 +2,7 @@
 
 #include "MotionRecorder.h"
 #include "CommandHistory.h"
+#include "RecordingBuffer.h"
 #include "BotController.h"
 #include "dispatch.h"
 #include "InputInjector.h"
@@ -40,10 +41,7 @@ struct RecordState
     };
 
     std::atomic<bool> recording{ false };
-    std::vector<ReplayTick> ticks;
-    std::vector<SubtickMove> subs;
-    std::vector<ReplayCommandFrameData> commands;
-    std::vector<uint8_t> inputHistory;
+    RecordingBuffer buffer;
     // Input buffers awaiting the matching PlayerRunCommand post.
     std::vector<SubtickMove> pendingSubs;
     ReplayCommandFrameData pendingCommand{};
@@ -460,28 +458,30 @@ bool InstallDropReleasePose(void* outerDrop, void* buildTransform)
     return true;
 }
 
-bool StartRecord(int slot)
+bool StartRecord(int slot, RecordStart start, int frames)
 {
-    if (!ValidSlot(slot) || IsReplaying(slot) || !input_injector::RecorderReady() || !input_injector::pawn_binding::ServicesForSlot(slot))
-        return false;
+    if (!ValidSlot(slot) || !input_injector::RecorderReady() || !input_injector::pawn_binding::ServicesForSlot(slot)) return false;
     RecordState& r = g_rec[slot];
-    {
-        std::scoped_lock lk(r.mu, g_rep[slot].mu);
-        g_rep[slot].generation.fetch_add(1, std::memory_order_release);
-        r.ticks.clear();
-        r.subs.clear();
-        r.commands.clear();
-        r.inputHistory.clear();
-        r.ResetPending();
-        r.ticks.reserve(4096); // ~64s @ 64 tick
-        r.subs.reserve(4096);
-        r.commands.reserve(4096);
-    }
+    std::scoped_lock lock(r.mu, g_rep[slot].mu);
+    if (g_rep[slot].playing.load() || !r.buffer.Start(start, frames, r.recording.load())) return false;
+    // Promotion preserves the pending command.
+    if (start == RecordStart::FromBuffer) return true;
+    const auto previous = g_rep[slot].generation.fetch_add(1, std::memory_order_release);
+    input_injector::AdvanceRecordingBatch(slot, previous);
+    r.ResetPending();
     r.currentDef.store(-1, std::memory_order_relaxed);
     r.liveWs.store(nullptr, std::memory_order_relaxed);
     g_recordingSlots.fetch_or(uint64_t{ 1 } << slot, std::memory_order_release);
     r.recording.store(true, std::memory_order_release);
     return true;
+}
+
+std::shared_ptr<const RecordingClip> GetClip(int slot, int frames)
+{
+    if (!ValidSlot(slot) || frames < 0) return {};
+    RecordState& r = g_rec[slot];
+    std::scoped_lock lock(r.mu);
+    return r.buffer.Snapshot(static_cast<size_t>(frames), r.recording.load());
 }
 
 bool StopRecord(int slot)
@@ -492,6 +492,16 @@ bool StopRecord(int slot)
 }
 
 // Ends the session and retains recorded data.
+static void FinishRecordingLocked(int slot, RecordState& r)
+{
+    r.buffer.ResetWindow();
+    r.recording.store(false, std::memory_order_release);
+    g_recordingSlots.fetch_and(~(uint64_t{ 1 } << slot), std::memory_order_release);
+    r.ResetPending();
+    r.liveWs.store(nullptr, std::memory_order_relaxed);
+    r.currentDef.store(-1, std::memory_order_relaxed);
+}
+
 void InvalidateSlot(int slot)
 {
     if (!ValidSlot(slot)) return;
@@ -499,14 +509,10 @@ void InvalidateSlot(int slot)
     ReplayState& p = g_rep[slot];
     {
         std::scoped_lock lock(r.mu, p.mu);
-        r.recording.store(false, std::memory_order_release);
+        FinishRecordingLocked(slot, r);
         p.playing.store(false, std::memory_order_release);
         p.generation.fetch_add(1, std::memory_order_release);
-        g_recordingSlots.fetch_and(~(uint64_t{ 1 } << slot), std::memory_order_release);
         g_replayingSlots.fetch_and(~(uint64_t{ 1 } << slot), std::memory_order_release);
-        r.ResetPending();
-        r.liveWs.store(nullptr, std::memory_order_relaxed);
-        r.currentDef.store(-1, std::memory_order_relaxed);
         p.lastEventCursor = -1;
     }
     input_injector::ClearReplayPawn(slot);
@@ -526,7 +532,7 @@ int RecordedTickCount(int slot)
     if (!ValidSlot(slot)) return -1;
     RecordState& r = g_rec[slot];
     std::scoped_lock lk(r.mu);
-    return static_cast<int>(r.ticks.size());
+    return static_cast<int>(r.buffer.linear->ticks.size());
 }
 
 int RecordedSubtickCount(int slot)
@@ -534,7 +540,7 @@ int RecordedSubtickCount(int slot)
     if (!ValidSlot(slot)) return -1;
     RecordState& r = g_rec[slot];
     std::scoped_lock lk(r.mu);
-    return static_cast<int>(r.subs.size());
+    return static_cast<int>(r.buffer.linear->subs.size());
 }
 
 // Counts complete recorded commands.
@@ -543,7 +549,7 @@ int RecordedCommandCount(int slot)
     if (!ValidSlot(slot)) return -1;
     RecordState& r = g_rec[slot];
     std::scoped_lock lk(r.mu);
-    return static_cast<int>(r.commands.size());
+    return static_cast<int>(r.buffer.linear->commands.size());
 }
 
 // Recorded history size in bytes.
@@ -552,7 +558,7 @@ int RecordedInputHistorySize(int slot)
     if (!ValidSlot(slot)) return -1;
     RecordState& r = g_rec[slot];
     std::scoped_lock lock(r.mu);
-    return static_cast<int>(r.inputHistory.size());
+    return static_cast<int>(r.buffer.linear->inputHistory.size());
 }
 
 void SetLiveWs(int slot, void* ws)
@@ -671,71 +677,42 @@ void OnRecordCommandPost(int slot, void* services)
         t.eventDropReleaseQuatY = r.pendingDropEvent.releaseQuaternion[1];
         t.eventDropReleaseQuatZ = r.pendingDropEvent.releaseQuaternion[2];
         t.eventDropReleaseQuatW = r.pendingDropEvent.releaseQuaternion[3];
-        for (const auto& sm : r.pendingSubs)
-            r.subs.push_back(sm);
-        r.ticks.push_back(t);
-        r.commands.push_back(r.pendingCommand);
-        // Stores input history separately.
-        const auto historySize = static_cast<uint32_t>(r.pendingHistory.size());
-        for (unsigned shift = 0; shift < 32; shift += 8)
-            r.inputHistory.push_back(static_cast<uint8_t>(historySize >> shift));
-        r.inputHistory.insert(r.inputHistory.end(), r.pendingHistory.begin(), r.pendingHistory.end());
-        r.ResetCommand();
+        if (r.buffer.Append(t, r.pendingCommand, r.pendingSubs, r.pendingHistory)) FinishRecordingLocked(slot, r);
+        else
+            r.ResetCommand();
     }
 }
 
-int CopyTicks(int slot, ReplayTick* out, int maxTicks) { return CopyTicksRange(slot, 0, out, maxTicks); }
-
-// Copies a bounded tick range.
-int CopyTicksRange(int slot, int start, ReplayTick* out, int maxTicks)
+template <class T> static int CopyRange(int slot, int start, T* out, int capacity, std::vector<T> RecordingClip::* member)
 {
-    if (!ValidSlot(slot) || start < 0 || !out || maxTicks <= 0) return 0;
-    RecordState& r = g_rec[slot];
-    std::scoped_lock lk(r.mu);
-    int n = std::min(maxTicks, std::max(0, static_cast<int>(r.ticks.size()) - start));
-    for (int i = 0; i < n; ++i)
-        out[i] = r.ticks[start + i];
-    return n;
-}
-
-int CopySubticks(int slot, SubtickMove* out, int maxSubticks) { return CopySubticksRange(slot, 0, out, maxSubticks); }
-
-// Copies a bounded recorded subtick range.
-int CopySubticksRange(int slot, int start, SubtickMove* out, int maxSubticks)
-{
-    if (!ValidSlot(slot) || start < 0 || !out || maxSubticks <= 0) return 0;
-    RecordState& r = g_rec[slot];
-    std::scoped_lock lk(r.mu);
-    int n = std::min(maxSubticks, std::max(0, static_cast<int>(r.subs.size()) - start));
-    for (int i = 0; i < n; ++i)
-        out[i] = r.subs[start + i];
-    return n;
-}
-
-// Copies captured command frames into a caller-owned buffer
-int CopyCommands(int slot, ReplayCommandFrameData* out, int maxCommands) { return CopyCommandsRange(slot, 0, out, maxCommands); }
-
-// Copies a bounded recorded command range.
-int CopyCommandsRange(int slot, int start, ReplayCommandFrameData* out, int maxCommands)
-{
-    if (!ValidSlot(slot) || start < 0 || !out || maxCommands <= 0) return 0;
-    RecordState& r = g_rec[slot];
-    std::scoped_lock lk(r.mu);
-    int n = std::min(maxCommands, std::max(0, static_cast<int>(r.commands.size()) - start));
-    for (int i = 0; i < n; ++i)
-        out[i] = r.commands[start + i];
-    return n;
-}
-
-// Copies serialized input history.
-int CopyInputHistoryRange(int slot, int start, uint8_t* out, int maxBytes)
-{
-    if (!ValidSlot(slot) || start < 0 || !out || maxBytes <= 0) return 0;
+    if (!ValidSlot(slot) || start < 0 || !out || capacity <= 0) return 0;
     RecordState& r = g_rec[slot];
     std::scoped_lock lock(r.mu);
-    const int count = std::min(maxBytes, std::max(0, static_cast<int>(r.inputHistory.size()) - start));
-    if (count > 0) std::copy_n(r.inputHistory.data() + start, count, out);
-    return count;
+    const auto& source = (*r.buffer.linear).*member;
+    if (static_cast<size_t>(start) >= source.size()) return 0;
+    const auto count = std::min(static_cast<size_t>(capacity), source.size() - start);
+    std::copy_n(source.data() + start, count, out);
+    return static_cast<int>(count);
+}
+
+int CopyTicks(int slot, ReplayTick* out, int count) { return CopyTicksRange(slot, 0, out, count); }
+
+int CopyTicksRange(int slot, int start, ReplayTick* out, int count) { return CopyRange(slot, start, out, count, &RecordingClip::ticks); }
+
+int CopySubticks(int slot, SubtickMove* out, int count) { return CopySubticksRange(slot, 0, out, count); }
+
+int CopySubticksRange(int slot, int start, SubtickMove* out, int count) { return CopyRange(slot, start, out, count, &RecordingClip::subs); }
+
+int CopyCommands(int slot, ReplayCommandFrameData* out, int count) { return CopyCommandsRange(slot, 0, out, count); }
+
+int CopyCommandsRange(int slot, int start, ReplayCommandFrameData* out, int count)
+{
+    return CopyRange(slot, start, out, count, &RecordingClip::commands);
+}
+
+int CopyInputHistoryRange(int slot, int start, uint8_t* out, int count)
+{
+    return CopyRange(slot, start, out, count, &RecordingClip::inputHistory);
 }
 
 // ---- replay ----
@@ -1362,10 +1339,7 @@ void ClearAll()
         g_rep[i].playing.store(false, std::memory_order_release);
         {
             std::scoped_lock lk(g_rec[i].mu);
-            g_rec[i].ticks.clear();
-            g_rec[i].subs.clear();
-            g_rec[i].commands.clear();
-            g_rec[i].inputHistory.clear();
+            g_rec[i].buffer = {};
             g_rec[i].ResetPending();
         }
         {

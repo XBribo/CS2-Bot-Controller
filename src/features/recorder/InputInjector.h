@@ -24,6 +24,8 @@ const char* Status();
 // Checks required recorder hooks.
 bool RecorderReady();
 
+void AdvanceRecordingBatch(int slot, uint64_t previousGeneration);
+
 // Registers the current Pawn for recording or replay.
 bool SetReplayPawn(int slot, void* pawn);
 

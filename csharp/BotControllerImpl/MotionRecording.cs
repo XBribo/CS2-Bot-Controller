@@ -50,16 +50,8 @@ public static class MotionStore
             property.IsRequired = !property.Name.StartsWith("Pad", StringComparison.Ordinal);
     }
 
-    // Saves a stopped recording; returns its tick count or -1.
-    public static int SaveToFile(int slot, string path, int tickrate = 64)
+    internal static int SaveToFile(BotController.NativeClip clip, string path, int tickrate)
     {
-        int ticks = BotController.RecordedTickCount(slot);
-        if (ticks <= 0) return -1;
-        int subticks = BotController.RecordedSubtickCount(slot);
-        int commands = BotController.RecordedCommandCount(slot);
-        if (subticks < 0 || commands != ticks)
-            throw new InvalidDataException("Recording buffers are incomplete.");
-
         string temporaryPath = path + "." + Path.GetRandomFileName() + ".tmp";
         try
         {
@@ -70,14 +62,14 @@ public static class MotionStore
                 writer.WriteStartObject();
                 writer.WriteNumber(nameof(MotionRecording.FormatVersion), CurrentFormatVersion);
                 writer.WriteNumber(nameof(MotionRecording.Tickrate), tickrate);
-                WriteTicks(writer, slot, ticks);
-                WriteSubticks(writer, slot, subticks);
-                WriteCommands(writer, slot, commands);
-                writer.WriteBase64String(nameof(MotionRecording.InputHistory), BotController.GetRecordedInputHistory(slot));
+                WriteFrames(writer, nameof(MotionRecording.Ticks), clip.Ticks);
+                WriteFrames(writer, nameof(MotionRecording.Subticks), clip.Subticks);
+                WriteFrames(writer, nameof(MotionRecording.Commands), clip.Commands);
+                writer.WriteBase64String(nameof(MotionRecording.InputHistory), clip.History);
                 writer.WriteEndObject();
             }
             File.Move(temporaryPath, path, true);
-            return ticks;
+            return clip.Ticks.Length;
         }
         finally
         {
@@ -85,53 +77,14 @@ public static class MotionStore
         }
     }
 
-    // Streams bounded batches of ticks.
-    private static void WriteTicks(Utf8JsonWriter writer, int slot, int total)
+    private static void WriteFrames<T>(Utf8JsonWriter writer, string name, ReadOnlySpan<T> frames)
     {
-        writer.WritePropertyName(nameof(MotionRecording.Ticks));
+        writer.WritePropertyName(name);
         writer.WriteStartArray();
-        var batch = new ReplayTick[Math.Min(512, total)];
-        for (int start = 0; start < total;)
+        for (int i = 0; i < frames.Length; ++i)
         {
-            int count = Math.Min(batch.Length, total - start);
-            if (BotController.CopyRecordedTicksRange(slot, start, batch, count) != count)
-                throw new InvalidDataException("Recording ticks changed during save.");
-            for (int i = 0; i < count; ++i) JsonSerializer.Serialize(writer, batch[i], JsonOpts);
-            start += count;
-        }
-        writer.WriteEndArray();
-    }
-
-    // Serializes subticks in bounded batches.
-    private static void WriteSubticks(Utf8JsonWriter writer, int slot, int total)
-    {
-        writer.WritePropertyName(nameof(MotionRecording.Subticks));
-        writer.WriteStartArray();
-        var batch = new SubtickMove[Math.Min(512, total)];
-        for (int start = 0; start < total;)
-        {
-            int count = Math.Min(batch.Length, total - start);
-            if (BotController.CopyRecordedSubticksRange(slot, start, batch, count) != count)
-                throw new InvalidDataException("Recording subticks changed during save.");
-            for (int i = 0; i < count; ++i) JsonSerializer.Serialize(writer, batch[i], JsonOpts);
-            start += count;
-        }
-        writer.WriteEndArray();
-    }
-
-    // Serializes commands in bounded batches.
-    private static void WriteCommands(Utf8JsonWriter writer, int slot, int total)
-    {
-        writer.WritePropertyName(nameof(MotionRecording.Commands));
-        writer.WriteStartArray();
-        var batch = new ReplayCommandFrame[Math.Min(512, total)];
-        for (int start = 0; start < total;)
-        {
-            int count = Math.Min(batch.Length, total - start);
-            if (BotController.CopyRecordedCommandsRange(slot, start, batch, count) != count)
-                throw new InvalidDataException("Recording commands changed during save.");
-            for (int i = 0; i < count; ++i) JsonSerializer.Serialize(writer, batch[i], JsonOpts);
-            start += count;
+            JsonSerializer.Serialize(writer, frames[i], JsonOpts);
+            if ((i + 1) % 512 == 0) writer.Flush();
         }
         writer.WriteEndArray();
     }

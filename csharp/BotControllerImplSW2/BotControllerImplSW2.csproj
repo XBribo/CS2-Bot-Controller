@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <LangVersion>latest</LangVersion>
     <DefineConstants>$(DefineConstants);BOT_CONTROLLER_SW2</DefineConstants>
     <AssemblyName>BotControllerImplSW2</AssemblyName>

@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector> // NOLINT(misc-include-cleaner)
 
 #include <tier0/dbg.h>
@@ -60,7 +61,7 @@ struct CommandBatch
     int slot;
     void* services;
     uint64_t generation = 0;
-    bool capturePrepared = false;
+    uint64_t preparedGeneration = 0;
     bool preparing = false;
 };
 thread_local std::vector<CommandBatch> g_commandBatches;
@@ -652,10 +653,9 @@ KHook::Return<void> PlayerRunCommandPre(void* services, void* cmd) noexcept
     const uint64_t generation = motion_recorder::PawnGeneration(slot);
     auto* batch = FindCommandBatch(slot);
     if (batch && (batch->services != services || batch->generation != generation || batch->preparing)) return { KHook::Action::Ignore };
-    const bool recording = batch && motion_recorder::IsRecording(slot);
+    const uint64_t prepared = batch ? std::exchange(batch->preparedGeneration, 0) : 0;
+    const bool recording = batch && (!prepared || prepared == generation) && motion_recorder::IsRecording(slot);
     const bool replaying = batch && motion_recorder::IsReplaying(slot);
-    const bool capturePrepared = batch && batch->capturePrepared;
-    if (batch) batch->capturePrepared = false;
     const bool controls = !replaying && (g_usercmdWorkSlots.load(std::memory_order_acquire) & (uint64_t{ 1 } << slot)) != 0;
 
     if (recording || replaying || controls)
@@ -665,7 +665,7 @@ KHook::Return<void> PlayerRunCommandPre(void* services, void* cmd) noexcept
         auto* pc = reinterpret_cast<PlayerCommand*>(cmd);
         CBaseUserCmdPB* base = pc->mutable_base();
 
-        if (recording && !capturePrepared) motion_recorder::OnRecordCommandPre(slot, services);
+        if (recording && !prepared) motion_recorder::OnRecordCommandPre(slot, services);
 
         if (replaying)
         {
@@ -720,8 +720,9 @@ KHook::Return<void> ControllerCommandSetupPost(void* controller) noexcept
     g_commandBatches[index].preparing = true;
     const bool prepared = motion_recorder::IsRecording(batch.slot) && motion_recorder::OnRecordCommandPre(batch.slot, batch.services);
     if (motion_recorder::IsReplaying(batch.slot)) ApplyReplayDrop(batch.slot, batch.services);
-    g_commandBatches[index].capturePrepared = prepared;
-    g_commandBatches[index].preparing = false;
+    auto& current = g_commandBatches[index];
+    current.preparedGeneration = (prepared || current.generation != batch.generation) ? batch.generation : 0;
+    current.preparing = false;
     return { KHook::Action::Ignore };
 }
 
@@ -802,6 +803,13 @@ void EnsureVtableHooks(void* services)
 }
 
 } // namespace
+
+void AdvanceRecordingBatch(int slot, uint64_t previousGeneration)
+{
+    // In-flight frames keep their original generation.
+    for (auto& batch : g_commandBatches)
+        if (batch.slot == slot && batch.services && batch.generation == previousGeneration) ++batch.generation;
+}
 
 bool Install( // NOLINT(misc-use-internal-linkage)
     const nlohmann::json& gd,

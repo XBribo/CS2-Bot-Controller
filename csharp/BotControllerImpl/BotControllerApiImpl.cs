@@ -6,7 +6,7 @@ namespace BotControllerApi
     {
         private volatile bool _active = true;
 
-        public int ApiVersion => 1;
+        public int ApiVersion => 2;
 
         public void Dispose() => _active = false;
 
@@ -19,33 +19,14 @@ namespace BotControllerApi
         public LockTarget GetWeaponLock(int slot) => _active ? BotController.GetWeaponLock(slot) : LockTarget.None;
 
         // ---- recording ----
-        public bool StartRecord(int slot) => _active && BotController.StartRecord(slot);
+        public bool StartRecord(int slot, RecordStart start = default) => _active && BotController.StartRecord(slot, start);
+        public bool IsRecording(int slot) => _active && BotController.IsRecording(slot);
         public bool StopRecord(int slot) => _active && BotController.StopRecord(slot);
         public int RecordedTickCount(int slot) => _active ? BotController.RecordedTickCount(slot) : 0;
-        public (ReplayTick[] ticks, SubtickMove[] subs) GetRecordedMotion(int slot)
-            => _active ? BotController.GetRecordedMotion(slot) : ([], []);
-        // Copies aligned tick, subtick, and command buffers.
-        public (ReplayTick[] ticks, SubtickMove[] subs, ReplayCommandFrame[] commands)
-            GetRecordedMotionExtended(int slot)
-            => _active ? BotController.GetRecordedMotionExtended(slot) : ([], [], []);
-        // Copies optional input history.
-        public byte[] GetRecordedInputHistory(int slot) => _active ? BotController.GetRecordedInputHistory(slot) : [];
+        public RecordingClip? GetClip(int slot, int? frames = null) => _active ? BotController.GetClip(slot, frames) : null;
 
         // ---- replay ----
-        public bool LoadReplay(
-            int slot,
-            ReplayTick[] ticks,
-            SubtickMove[] subs,
-            ReplayCommandFrame[] commands)
-            => _active && BotController.LoadReplay(slot, ticks, subs, commands);
-
-        public bool LoadReplay(
-            int slot,
-            ReplayTick[] ticks,
-            SubtickMove[] subs,
-            ReplayCommandFrame[] commands,
-            byte[]? inputHistory = null)
-            => _active && BotController.LoadReplay(slot, ticks, subs, commands, inputHistory);
+        public bool LoadReplay(int slot, RecordingClip clip) => _active && BotController.LoadReplay(slot, clip);
         public bool TransferRecordingToReplay(int srcSlot, int dstSlot)
             => _active && BotController.TransferRecordingToReplay(srcSlot, dstSlot);
         // Registers the current native Pawn.
@@ -121,7 +102,6 @@ namespace BotControllerApi
         public int BuyPlanItemCount(int slot) => _active ? BotController.BuyPlanItemCount(slot) : -1;
 
         // ---- voice ----
-        public bool CanSendVoice() => _active && BotController.CanSendVoice();
         public int GetVoiceStatus() => _active ? BotController.GetVoiceStatus() : -1;
         public int SendVoiceFrame(
             int recipientSlot,

@@ -71,7 +71,10 @@ namespace BotControllerApi
             int slot, long suppressionId);
 
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_StartRecord(int slot);
+        private static extern int BotController_StartRecord(int slot, in RecordStart start);
+
+        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int BotController_IsRecording(int slot);
 
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_StopRecord(int slot);
@@ -80,47 +83,10 @@ namespace BotControllerApi
         private static extern int BotController_GetRecordedTickCount(int slot);
 
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_GetRecordedSubtickCount(int slot);
+        private static extern nint BotController_AcquireClip(int slot, int frames, out ClipView view);
 
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_GetRecordedCommandCount(int slot);
-
-        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_GetRecordedInputHistorySize(int slot);
-
-        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_CopyRecordedInputHistoryRange(
-            int slot, int start, [Out] byte[] history, int maxBytes);
-
-        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_CopyRecordedTicks(
-            int slot, [Out] ReplayTick[] ticks, int maxTicks);
-
-        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_CopyRecordedTicksRange(
-            int slot, int start, [Out] ReplayTick[] ticks, int maxTicks);
-
-        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_CopyRecordedSubticks(
-            int slot, [Out] SubtickMove[] subs, int maxSubticks);
-
-        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_CopyRecordedSubticksRange(
-            int slot, int start, [Out] SubtickMove[] subs, int maxSubticks);
-
-        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_CopyRecordedCommands(
-            int slot, [Out] ReplayCommandFrame[] commands, int maxCommands);
-
-        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_CopyRecordedCommandsRange(
-            int slot, int start, [Out] ReplayCommandFrame[] commands, int maxCommands);
-
-        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_LoadReplay(
-            int slot, [In] ReplayTick[] ticks, int tickCount,
-            [In] SubtickMove[] subs, int subCount,
-            [In] ReplayCommandFrame[] commands, int commandCount, ulong pawnGeneration);
+        private static extern void BotController_ReleaseClip(nint owner);
 
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_LoadReplayWithInputHistory(
@@ -196,9 +162,6 @@ namespace BotControllerApi
 
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_GetBuyPlanItemCount(int slot);
-
-        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int BotController_CanSendVoice();
 
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_GetVoiceStatus();
@@ -287,135 +250,58 @@ namespace BotControllerApi
 
         // ---- recording ----
 
-        public static bool StartRecord(int slot) => BotController_StartRecord(slot) == 0;
-
+        public static bool StartRecord(int slot, RecordStart start = default) => BotController_StartRecord(slot, in start) == 0;
         public static bool StopRecord(int slot) => BotController_StopRecord(slot) == 0;
-
+        public static bool IsRecording(int slot) => BotController_IsRecording(slot) != 0;
         public static int RecordedTickCount(int slot) => BotController_GetRecordedTickCount(slot);
 
-        // Copies a bounded recorded tick range.
-        public static int CopyRecordedTicksRange(int slot, int start, ReplayTick[] ticks)
-            => CopyRecordedTicksRange(slot, start, ticks, ticks.Length);
-
-        internal static int CopyRecordedTicksRange(int slot, int start, ReplayTick[] ticks, int count)
-            => BotController_CopyRecordedTicksRange(slot, start, ticks, count);
-
-        // Copies a bounded recorded subtick range.
-        public static int CopyRecordedSubticksRange(int slot, int start, SubtickMove[] subs)
-            => CopyRecordedSubticksRange(slot, start, subs, subs.Length);
-
-        internal static int CopyRecordedSubticksRange(int slot, int start, SubtickMove[] subs, int count)
-            => BotController_CopyRecordedSubticksRange(slot, start, subs, count);
-
-        // Copies a bounded recorded command range.
-        public static int CopyRecordedCommandsRange(int slot, int start, ReplayCommandFrame[] commands)
-            => CopyRecordedCommandsRange(slot, start, commands, commands.Length);
-
-        internal static int CopyRecordedCommandsRange(int slot, int start, ReplayCommandFrame[] commands, int count)
-            => BotController_CopyRecordedCommandsRange(slot, start, commands, count);
-
-        // Recorded subtick count.
-        public static int RecordedSubtickCount(int slot) => BotController_GetRecordedSubtickCount(slot);
-
-        // Recorded command count.
-        public static int RecordedCommandCount(int slot) => BotController_GetRecordedCommandCount(slot);
-
-        // Copies recorded input history.
-        public static byte[] GetRecordedInputHistory(int slot)
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ClipView
         {
-            int size = BotController_GetRecordedInputHistorySize(slot);
-            if (size < 0) throw new InvalidOperationException("Recording history is unavailable.");
-            var history = new byte[size];
-            if (size > 0 && BotController_CopyRecordedInputHistoryRange(slot, 0, history, size) != size)
-                throw new InvalidOperationException("Recording history changed during copy.");
-            return history;
+            public nint Ticks, Subticks, Commands, History;
+            public int TickCount, SubCount, HistorySize;
         }
 
-        // Copies recorded ticks and subticks.
-        public static (ReplayTick[] ticks, SubtickMove[] subs) GetRecordedMotion(int slot)
+        // Spans expire on disposal.
+        internal sealed unsafe class NativeClip : IDisposable
         {
-            int nt = BotController_GetRecordedTickCount(slot);
-            if (nt <= 0)
-                return (Array.Empty<ReplayTick>(), Array.Empty<SubtickMove>());
+            private nint _owner;
+            private ClipView _view;
+            private NativeClip() { }
 
-            var ticks = new ReplayTick[nt];
-            int gotT = BotController_CopyRecordedTicks(slot, ticks, nt);
-            if (gotT <= 0)
-                return (Array.Empty<ReplayTick>(), Array.Empty<SubtickMove>());
-            if (gotT != nt) Array.Resize(ref ticks, gotT);
-
-            int ns = BotController_GetRecordedSubtickCount(slot);
-            SubtickMove[] subs;
-            if (ns <= 0)
-                subs = Array.Empty<SubtickMove>();
-            else
+            internal static NativeClip? Acquire(int slot, int frames)
             {
-                subs = new SubtickMove[ns];
-                int gotS = BotController_CopyRecordedSubticks(slot, subs, ns);
-                if (gotS <= 0) subs = Array.Empty<SubtickMove>();
-                else if (gotS != ns) Array.Resize(ref subs, gotS);
+                var clip = new NativeClip();
+                clip._owner = BotController_AcquireClip(slot, frames, out clip._view);
+                return clip._owner == 0 ? null : clip;
             }
 
-            return (ticks, subs);
+            internal ReadOnlySpan<ReplayTick> Ticks => new((void*)_view.Ticks, _view.TickCount);
+            internal ReadOnlySpan<SubtickMove> Subticks => new((void*)_view.Subticks, _view.SubCount);
+            internal ReadOnlySpan<ReplayCommandFrame> Commands => new((void*)_view.Commands, _view.TickCount);
+            internal ReadOnlySpan<byte> History => new((void*)_view.History, _view.HistorySize);
+            public void Dispose()
+            {
+                if (_owner != 0) BotController_ReleaseClip(_owner);
+                _owner = 0;
+                _view = default;
+            }
         }
 
-        // Copies aligned tick, subtick, and command buffers.
-        public static (ReplayTick[] ticks, SubtickMove[] subs, ReplayCommandFrame[] commands)
-            GetRecordedMotionExtended(int slot)
+        public static RecordingClip? GetClip(int slot, int? frames = null)
         {
-            var (ticks, subs) = GetRecordedMotion(slot);
-            if (ticks.Length == 0) return (ticks, subs, Array.Empty<ReplayCommandFrame>());
-
-            int nc = BotController_GetRecordedCommandCount(slot);
-            ReplayCommandFrame[] commands;
-            if (nc <= 0)
-                commands = Array.Empty<ReplayCommandFrame>();
-            else
-            {
-                commands = new ReplayCommandFrame[nc];
-                int gotC = BotController_CopyRecordedCommands(slot, commands, nc);
-                if (gotC <= 0) commands = Array.Empty<ReplayCommandFrame>();
-                else if (gotC != nc) Array.Resize(ref commands, gotC);
-            }
-            return (ticks, subs, commands);
+            if (frames is <= 0) throw new ArgumentOutOfRangeException(nameof(frames));
+            using var clip = NativeClip.Acquire(slot, frames ?? 0);
+            return clip is null ? null : new(clip.Ticks.ToArray(), clip.Subticks.ToArray(), clip.Commands.ToArray(), clip.History.ToArray());
         }
 
         // ---- replay ----
 
-        // Loads command buffers.
-        public static bool LoadReplay(
-            int slot,
-            ReplayTick[] ticks,
-            SubtickMove[] subs,
-            ReplayCommandFrame[] commands)
-            => LoadReplay(slot, ticks, subs, commands, null, 0);
-
-        // Loads aligned buffers with optional input history.
-        public static bool LoadReplay(
-            int slot,
-            ReplayTick[] ticks,
-            SubtickMove[] subs,
-            ReplayCommandFrame[] commands,
-            byte[]? inputHistory = null)
-            => LoadReplay(slot, ticks, subs, commands, inputHistory, 0);
-
-        // Rejects results from a previous pawn session.
-        internal static bool LoadReplay(
-            int slot,
-            ReplayTick[] ticks,
-            SubtickMove[] subs,
-            ReplayCommandFrame[] commands,
-            byte[]? inputHistory,
-            ulong pawnGeneration)
+        internal static bool LoadReplay(int slot, RecordingClip clip, ulong pawnGeneration = 0)
         {
-            if (ticks is not { Length: > 0 }) return false;
-            subs ??= Array.Empty<SubtickMove>();
-            commands ??= Array.Empty<ReplayCommandFrame>();
-            if (inputHistory is not { Length: > 0 })
-                return BotController_LoadReplay(slot, ticks, ticks.Length, subs, subs.Length, commands, commands.Length, pawnGeneration) == 0;
-            return BotController_LoadReplayWithInputHistory(
-                slot, ticks, ticks.Length, subs, subs.Length, commands, commands.Length,
-                inputHistory, inputHistory.Length, pawnGeneration) == 0;
+            if (clip is not { Ticks.Length: > 0, Subticks: not null, Commands: not null, InputHistory: not null }) return false;
+            return BotController_LoadReplayWithInputHistory(slot, clip.Ticks, clip.Ticks.Length, clip.Subticks, clip.Subticks.Length,
+                clip.Commands, clip.Commands.Length, clip.InputHistory, clip.InputHistory.Length, pawnGeneration) == 0;
         }
 
         // Transfers recorded buffers directly between native slots.
@@ -522,9 +408,6 @@ namespace BotControllerApi
             => BotController_GetBuyPlanItemCount(slot);
 
         // ---- voice ----
-
-        // Checks voice availability.
-        public static bool CanSendVoice() => BotController_CanSendVoice() != 0;
 
         // Returns 0 when ready; negative values report setup errors.
         public static int GetVoiceStatus() => BotController_GetVoiceStatus();

@@ -10,8 +10,9 @@
 #include "VoiceSender.h"
 #include "plugin.h"
 
-#include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -203,10 +204,63 @@ extern "C" BC_EXPORT int BotController_GetBuyPlanItemCount(int slot) { return cs
 
 // ---- Motion recording & replay ----
 
-// Starts/stops command recording: 0 success, -1 failure.
-extern "C" BC_EXPORT int BotController_StartRecord(int slot) { return cs2bc::motion_recorder::StartRecord(slot) ? 0 : -1; }
+struct RecordStartArgs
+{
+    cs2bc::motion_recorder::RecordStart mode;
+    int frames;
+};
+
+extern "C" BC_EXPORT int BotController_StartRecord(int slot, const RecordStartArgs* args) noexcept
+{
+    try
+    {
+        return args && cs2bc::motion_recorder::StartRecord(slot, args->mode, args->frames) ? 0 : -1;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return -1;
+    }
+}
 
 extern "C" BC_EXPORT int BotController_StopRecord(int slot) { return cs2bc::motion_recorder::StopRecord(slot) ? 0 : -1; }
+
+extern "C" BC_EXPORT int BotController_IsRecording(int slot) { return cs2bc::motion_recorder::IsRecording(slot) ? 1 : 0; }
+
+using ClipOwner = std::shared_ptr<const cs2bc::motion_recorder::RecordingClip>;
+struct ClipView
+{
+    const cs2bc::ReplayTick* ticks;
+    const cs2bc::SubtickMove* subs;
+    const cs2bc::ReplayCommandFrameData* commands;
+    const uint8_t* history;
+    int tickCount, subCount, historySize;
+};
+
+// The owner pins all four buffers.
+extern "C" BC_EXPORT void* BotController_AcquireClip(int slot, int frames, ClipView* view) noexcept
+{
+    if (!view) return nullptr;
+    try
+    {
+        auto clip = cs2bc::motion_recorder::GetClip(slot, frames);
+        constexpr auto maxCount = std::numeric_limits<int>::max();
+        if (!clip || clip->ticks.size() > maxCount || clip->subs.size() > maxCount || clip->inputHistory.size() > maxCount) return nullptr;
+        *view = { clip->ticks.data(),
+                  clip->subs.data(),
+                  clip->commands.data(),
+                  clip->inputHistory.data(),
+                  static_cast<int>(clip->ticks.size()),
+                  static_cast<int>(clip->subs.size()),
+                  static_cast<int>(clip->inputHistory.size()) };
+        return new ClipOwner(std::move(clip));
+    }
+    catch (const std::exception&)
+    {
+        return nullptr;
+    }
+}
+
+extern "C" BC_EXPORT void BotController_ReleaseClip(void* owner) { delete static_cast<ClipOwner*>(owner); }
 
 // Recorded tick/subtick counts; negative for invalid slots.
 extern "C" BC_EXPORT int BotController_GetRecordedTickCount(int slot) { return cs2bc::motion_recorder::RecordedTickCount(slot); }
@@ -299,23 +353,10 @@ extern "C" BC_EXPORT int BotController_LoadReplayWithInputHistory(int slot,
 // Transfers recorded buffers to a replay slot.
 extern "C" BC_EXPORT int BotController_TransferRecordingToReplay(int srcSlot, int dstSlot)
 {
-    int nt = cs2bc::motion_recorder::RecordedTickCount(srcSlot);
-    if (nt <= 0) return -1;
-    int ns = cs2bc::motion_recorder::RecordedSubtickCount(srcSlot);
-    ns = std::max(ns, 0);
-    int nc = cs2bc::motion_recorder::RecordedCommandCount(srcSlot);
-    int nh = cs2bc::motion_recorder::RecordedInputHistorySize(srcSlot);
-    if (nc != nt || nh < 0) return -1;
-    std::vector<cs2bc::ReplayTick> ticks(nt);
-    std::vector<cs2bc::SubtickMove> subs(ns > 0 ? ns : 1);
-    std::vector<cs2bc::ReplayCommandFrameData> commands(nc);
-    std::vector<uint8_t> history(nh);
-    int gotT = cs2bc::motion_recorder::CopyTicks(srcSlot, ticks.data(), nt);
-    int gotS = ns > 0 ? cs2bc::motion_recorder::CopySubticks(srcSlot, subs.data(), ns) : 0;
-    int gotC = cs2bc::motion_recorder::CopyCommands(srcSlot, commands.data(), nc);
-    int gotH = nh > 0 ? cs2bc::motion_recorder::CopyInputHistoryRange(srcSlot, 0, history.data(), nh) : 0;
-    if (gotT <= 0 || gotC != gotT || gotH != nh) return -1;
-    return cs2bc::motion_recorder::LoadReplay(dstSlot, ticks.data(), gotT, subs.data(), gotS, commands.data(), gotC, history.data(), gotH)
+    ClipView view{};
+    std::unique_ptr<ClipOwner> owner(static_cast<ClipOwner*>(BotController_AcquireClip(srcSlot, 0, &view)));
+    return owner && cs2bc::motion_recorder::LoadReplay(dstSlot, view.ticks, view.tickCount, view.subs, view.subCount, view.commands,
+                                                       view.tickCount, view.history, view.historySize)
                ? 0
                : -1;
 }

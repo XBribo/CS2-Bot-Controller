@@ -66,23 +66,18 @@ Check `_bots` before use and release it on provider unload.
 
 ### Record and replay
 
-Register the source's current pawn with `SetReplayPawn` before `StartRecord`. To play the recording on another bot:
+Register the pawn with `SetReplayPawn` first. Each frame is one completed command.
 
-```csharp
-bool StartBotReplay(IBotControllerApi api, int source, int target, nint targetPawn)
-{
-    return api.StopRecord(source)
-        && api.SetReplayPawn(target, targetPawn)
-        && api.TransferRecordingToReplay(source, target)
-        && api.StartReplay(target);
-}
-```
+| Start | Behavior |
+| --- | --- |
+| `StartRecord(slot)` | Record until stopped. |
+| `StartRecord(slot, RecordStart.KeepLast(n))` | Keep the latest `n` frames. Stopping discards the window. |
+| `StartRecord(slot, RecordStart.StopAfter(n))` | Stop after `n` frames and keep the recording. |
+| `StartRecord(slot, RecordStart.FromBuffer(n))` | Continue an active window as a normal recording with up to `n` prior frames. |
 
-For file storage, copy ticks, subticks and commands with `GetRecordedMotionExtended`. Pass those buffers to `LoadReplay` before `StartReplay`. Optional input history comes from `GetRecordedInputHistory`; keep it with its original recording and matching provider build. The bundled provider uses [Brotli JSON](csharp/BotControllerImpl/MotionRecording.cs).
+`GetClip(slot, n)` copies the latest frames without stopping. Omit `n` for all frames. No frames returns `null`. Register the target pawn, then call `LoadReplay(target, clip)` and `StartReplay(target)`. Use the same tickrate.
 
-Call engine methods on the game thread. Once recording stops, a worker can copy its buffers or call `LoadReplay`. Finish copying before starting the next recording.
-
-A pawn change or disconnect ends the session. Register the new pawn before restarting. Use the same tickrate for recording and replay (64 for the bundled providers). Independent locks stay in place when replay stops.
+**Upgrade:** Rebuild callers and deploy matching native and managed binaries together. C# `StartRecord(slot)` still works; the native signature changed. Use `GetClip` and `LoadReplay(slot, clip)` for recordings, and `GetVoiceStatus() == 0` for voice availability.
 
 ## Build from source
 
