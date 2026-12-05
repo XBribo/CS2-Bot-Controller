@@ -1,10 +1,10 @@
 # BotController Developer Guide
 
-CounterStrikeSharp and SwiftlyS2 plugins share the `botcontroller:api` interface. See the [README](README.md) for installation and server commands.
+CounterStrikeSharp and SwiftlyS2 expose the same `botcontroller:api` interface. For installation and commands, see the [README](README.md).
 
 ## Plugin integration
 
-Reference `BotControllerApi.dll` from the same release as the native plugin and provider. Set `Private` to `false` so your plugin uses the server's copy.
+Reference the matching `BotControllerApi.dll`. Use the server's copy at runtime:
 
 ```xml
 <Reference Include="BotControllerApi">
@@ -16,8 +16,6 @@ Reference `BotControllerApi.dll` from the same release as the native plugin and 
 ### CounterStrikeSharp
 
 Contract: `addons/counterstrikesharp/shared/BotControllerApi/BotControllerApi.dll`.
-
-In your `BasePlugin`:
 
 ```csharp
 using System.Collections.Generic;
@@ -38,8 +36,6 @@ public override void OnAllPluginsLoaded(bool hotReload)
 
 Contract: `addons/swiftlys2/plugins/BotControllerImplSW2/resources/exports/BotControllerApi.dll`.
 
-In your SwiftlyS2 plugin:
-
 ```csharp
 using BotControllerApi;
 using SwiftlyS2.Shared;
@@ -57,28 +53,33 @@ Check `_bots` before use and release it on provider unload.
 
 ## API reference
 
-[`IBotControllerApi`](csharp/BotControllerApi/IBotControllerApi.cs) defines the methods; [Types.cs](csharp/BotControllerApi/Types.cs) defines the shared types. Slots are player slots (0–63), not user IDs.
+Use player slots (0–63), not user IDs. See [`IBotControllerApi`](csharp/BotControllerApi/IBotControllerApi.cs) for methods and [Types.cs](csharp/BotControllerApi/Types.cs) for shared types.
 
-- **Locks:** `Aim` freezes aim; `All` pauses bot AI, not physics. For a weapon lock, pass a `LockTarget` (`Slot1`–`Slot5`) and query it with `GetWeaponLock`.
-- **Input:** Button masks use engine `IN_*` values. `InjectUsercmd` returns a positive token or `-1` on failure. A zero duration presses for one command. Persistent movement and suppression use cancellation tokens; movement is clamped to `[-1, 1]`. Replay clears injected controls and rejects new ones.
-- **Buy plans:** `BuyPlanItemCount` returns `-1` for no plan, `0` to skip buying, or the number of items.
-- **Voice:** Send encoded Opus frames only when `GetVoiceStatus()` returns `0`.
+| Call | Behavior |
+| --- | --- |
+| `Lock`, `GetWeaponLock` | `Aim` freezes aim; `All` pauses AI, not physics. Use `LockTarget.Slot1` through `Slot5` for weapon locks. |
+| `InjectUsercmd` | Uses engine `IN_*` button masks. Zero duration means one command. Returns a positive token or `-1` on failure. |
+| `StartUsercmdMovement`, `StartUsercmdSuppression` | Return tokens for cancellation. Movement is clamped to `[-1, 1]`. |
+| `BuyPlanItemCount` | Returns `-1` for no plan, `0` to skip buying, or the item count. |
+| `GetVoiceStatus` | Send encoded Opus frames only when the status is `0`. |
+
+Replay clears injected controls and rejects new ones.
 
 ### Record and replay
 
 Register the pawn with `SetReplayPawn` first. Each frame is one completed command.
 
-| Start | Behavior |
+| Call | Behavior |
 | --- | --- |
 | `StartRecord(slot)` | Record until stopped. |
-| `StartRecord(slot, RecordStart.KeepLast(n))` | Keep the latest `n` frames. Stopping discards the window. |
-| `StartRecord(slot, RecordStart.StopAfter(n))` | Stop after `n` frames and keep the recording. |
-| `StartRecord(slot, RecordStart.FromBuffer(n))` | Continue an active window as a normal recording with up to `n` prior frames. |
+| `StartRecord(slot, RecordStart.KeepLast(n))` | Keep the last `n` frames. Stopping discards the buffer. |
+| `StartRecord(slot, RecordStart.StopAfter(n))` | Stop at `n` frames and keep the clip. |
+| `StartRecord(slot, RecordStart.FromBuffer(n))` | Switch to normal recording, keeping up to `n` buffered frames. |
 
-`GetClip(slot, n)` copies the latest frames without stopping. Omit `n` for all frames. No frames returns `null`. Register the target pawn, then call `LoadReplay(target, clip)` and `StartReplay(target)`. Use the same tickrate.
+`GetClip(slot)` copies all completed frames; `GetClip(slot, n)` copies up to the last `n`. Neither stops recording. Both return `null` if no frame is complete.
 
-**Upgrade:** Rebuild callers and deploy matching native and managed binaries together. C# `StartRecord(slot)` still works; the native signature changed. Use `GetClip` and `LoadReplay(slot, clip)` for recordings, and `GetVoiceStatus() == 0` for voice availability.
+To replay, register the target pawn, call `LoadReplay(target, clip)`, then `StartReplay(target)`. Use the recording's tickrate.
 
 ## Build from source
 
-Initialize submodules with `git submodule update --init --recursive`. On Windows, use `./build.ps1 -Windows` or `./build.ps1 -Linux` (WSL). Both build the C# providers with .NET 10; add `-SkipCsharp` for a native-only build. Packages are in `dist/windows/`, `dist/linux/`, `dist/CounterStrikeSharp/` and `dist/SwiftlyS2/`.
+Run `git submodule update --init --recursive`. On Windows, run `./build.ps1 -Windows` or `./build.ps1 -Linux` (WSL). The C# providers require .NET 10; use `-SkipCsharp` for a native-only build. Packages are in `dist/`.
