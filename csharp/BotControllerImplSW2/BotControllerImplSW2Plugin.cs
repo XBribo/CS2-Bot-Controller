@@ -80,7 +80,7 @@ public partial class BotControllerImplSW2Plugin(ISwiftlyCore core) : BasePlugin(
         try
         {
             _commandPermissions = CommandPermissionsConfig.Load(
-                Path.Combine(Core.GameDirectory, "addons", "BotController", "config.json"));
+                Path.Combine(Core.GameFilesDirectory, "addons", "BotController", "config.json"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {

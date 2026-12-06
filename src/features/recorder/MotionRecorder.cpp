@@ -532,7 +532,7 @@ int RecordedTickCount(int slot)
     if (!ValidSlot(slot)) return -1;
     RecordState& r = g_rec[slot];
     std::scoped_lock lk(r.mu);
-    return static_cast<int>(r.buffer.linear->ticks.size());
+    return static_cast<int>(r.buffer.FrameCount());
 }
 
 int RecordedSubtickCount(int slot)
@@ -540,7 +540,7 @@ int RecordedSubtickCount(int slot)
     if (!ValidSlot(slot)) return -1;
     RecordState& r = g_rec[slot];
     std::scoped_lock lk(r.mu);
-    return static_cast<int>(r.buffer.linear->subs.size());
+    return static_cast<int>(r.buffer.SubtickCount());
 }
 
 // Counts complete recorded commands.
@@ -549,7 +549,7 @@ int RecordedCommandCount(int slot)
     if (!ValidSlot(slot)) return -1;
     RecordState& r = g_rec[slot];
     std::scoped_lock lk(r.mu);
-    return static_cast<int>(r.buffer.linear->commands.size());
+    return static_cast<int>(r.buffer.FrameCount());
 }
 
 // Recorded history size in bytes.
@@ -558,7 +558,7 @@ int RecordedInputHistorySize(int slot)
     if (!ValidSlot(slot)) return -1;
     RecordState& r = g_rec[slot];
     std::scoped_lock lock(r.mu);
-    return static_cast<int>(r.buffer.linear->inputHistory.size());
+    return static_cast<int>(r.buffer.HistorySize());
 }
 
 void SetLiveWs(int slot, void* ws)
@@ -688,11 +688,7 @@ template <class T> static int CopyRange(int slot, int start, T* out, int capacit
     if (!ValidSlot(slot) || start < 0 || !out || capacity <= 0) return 0;
     RecordState& r = g_rec[slot];
     std::scoped_lock lock(r.mu);
-    const auto& source = (*r.buffer.linear).*member;
-    if (static_cast<size_t>(start) >= source.size()) return 0;
-    const auto count = std::min(static_cast<size_t>(capacity), source.size() - start);
-    std::copy_n(source.data() + start, count, out);
-    return static_cast<int>(count);
+    return static_cast<int>(r.buffer.CopyRange(member, static_cast<size_t>(start), std::span(out, static_cast<size_t>(capacity))));
 }
 
 int CopyTicks(int slot, ReplayTick* out, int count) { return CopyTicksRange(slot, 0, out, count); }

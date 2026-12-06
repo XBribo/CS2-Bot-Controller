@@ -3,8 +3,16 @@
 #include "MotionRecorder.h"
 
 #include <algorithm>
+#include <array>
+#include <type_traits>
 
 namespace cs2bc::motion_recorder {
+inline std::array<uint8_t, 4> HistoryLengthPrefix(size_t length)
+{
+    return { static_cast<uint8_t>(length), static_cast<uint8_t>(length >> 8),
+             static_cast<uint8_t>(length >> 16), static_cast<uint8_t>(length >> 24) };
+}
+
 inline void RecordingClip::Append(const ReplayTick& tick,
                                   const ReplayCommandFrameData& command,
                                   std::span<const SubtickMove> moves,
@@ -13,9 +21,8 @@ inline void RecordingClip::Append(const ReplayTick& tick,
     ticks.push_back(tick);
     commands.push_back(command);
     subs.insert(subs.end(), moves.begin(), moves.end());
-    const auto size = static_cast<uint32_t>(history.size());
-    for (unsigned shift = 0; shift < 32; shift += 8)
-        inputHistory.push_back(static_cast<uint8_t>(size >> shift));
+    const auto prefix = HistoryLengthPrefix(history.size());
+    inputHistory.insert(inputHistory.end(), prefix.begin(), prefix.end());
     inputHistory.insert(inputHistory.end(), history.begin(), history.end());
 }
 
@@ -41,6 +48,70 @@ struct RecordingBuffer
     RecordStart mode = RecordStart::Normal;
     int limit = 0;
 
+    size_t FrameCount() const { return mode == RecordStart::KeepLast ? window.size() : linear->ticks.size(); }
+
+    size_t SubtickCount() const
+    {
+        if (mode != RecordStart::KeepLast) return linear->subs.size();
+        size_t count = 0;
+        for (const auto& frame : window) count += frame.moves.size();
+        return count;
+    }
+
+    size_t HistorySize() const
+    {
+        if (mode != RecordStart::KeepLast) return linear->inputHistory.size();
+        size_t bytes = window.size() * sizeof(uint32_t);
+        for (const auto& frame : window) bytes += frame.history.size();
+        return bytes;
+    }
+
+    const Frame& WindowFrame(size_t index) const { return window[(head + index) % window.size()]; }
+
+    template <class T> size_t CopyRange(std::vector<T> RecordingClip::* member, size_t start, std::span<T> out) const
+    {
+        size_t written = 0;
+        const auto copyChunk = [&](const auto& chunk) {
+            if (start >= chunk.size())
+            {
+                start -= chunk.size();
+                return;
+            }
+            const size_t n = std::min(chunk.size() - start, out.size() - written);
+            std::copy_n(chunk.data() + start, n, out.data() + written);
+            written += n;
+            start = 0;
+        };
+        if (out.empty()) return 0;
+        if (mode != RecordStart::KeepLast)
+        {
+            copyChunk((*linear).*member);
+        }
+        else if constexpr (std::is_same_v<T, ReplayTick> || std::is_same_v<T, ReplayCommandFrameData>)
+        {
+            for (size_t i = start; i < window.size() && written < out.size(); ++i)
+            {
+                if constexpr (std::is_same_v<T, ReplayTick>) out[written++] = WindowFrame(i).tick;
+                else out[written++] = WindowFrame(i).command;
+            }
+        }
+        else
+        {
+            for (size_t i = 0; i < window.size() && written < out.size(); ++i)
+            {
+                const auto& frame = WindowFrame(i);
+                if constexpr (std::is_same_v<T, SubtickMove>) copyChunk(frame.moves);
+                else
+                {
+                    static_assert(std::is_same_v<T, uint8_t>);
+                    copyChunk(HistoryLengthPrefix(frame.history.size()));
+                    copyChunk(frame.history);
+                }
+            }
+        }
+        return written;
+    }
+
     static void IndexNext(const RecordingClip& clip, std::vector<Offset>& offsets)
     {
         if (clip.ticks.size() % IndexStride == 0) offsets.push_back({ clip.subs.size(), clip.inputHistory.size() });
@@ -51,7 +122,7 @@ struct RecordingBuffer
         auto clip = std::make_shared<RecordingClip>();
         for (size_t i = window.size() - std::min(count, window.size()); i < window.size(); ++i)
         {
-            const auto& frame = window[(head + i) % window.size()];
+            const auto& frame = WindowFrame(i);
             if (offsets) IndexNext(*clip, *offsets);
             clip->Append(frame.tick, frame.command, frame.moves, frame.history);
         }

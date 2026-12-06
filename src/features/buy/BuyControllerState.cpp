@@ -62,7 +62,7 @@ Claim ClaimOnce(int slot, uint32_t pawn, float now, bool eligible, bool inZone, 
 {
     std::scoped_lock lk(g_mu);
     if (!(g_pending.load() & Bit(slot))) return Claim::Wait;
-    const auto& e = g_plans[slot];
+    auto& e = g_plans[slot];
     const float age = now - e.submitted;
     Claim result;
     if (pawn != e.pawn || !eligible || age < 0) result = Claim::Invalidated;
@@ -70,6 +70,8 @@ Claim ClaimOnce(int slot, uint32_t pawn, float now, bool eligible, bool inZone, 
     else if (age < 0.25F || !inZone) return Claim::Wait;
     else { out = e.plan; result = Claim::Dispatch; }
     g_pending.fetch_and(~Bit(slot));
+    // Dispatched plans block native buying for the round.
+    if (result != Claim::Dispatch) e = Entry{};
     return result;
 }
 
