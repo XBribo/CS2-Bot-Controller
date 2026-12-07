@@ -169,13 +169,18 @@ struct RecordingClip
     std::vector<SubtickMove> subs;
     std::vector<ReplayCommandFrameData> commands;
     std::vector<uint8_t> inputHistory;
+    std::vector<int32_t> serverTicks;
+    uint64_t sessionId = 0;
+    uint64_t firstFrameIndex = 0;
 
-    void
-    Append(const ReplayTick& tick, const ReplayCommandFrameData& command, std::span<const SubtickMove> moves, const std::string& history);
+    bool FitsClipView() const;
+    void Append(const ReplayTick& tick, const ReplayCommandFrameData& command, std::span<const SubtickMove> moves,
+                const std::string& history, int32_t serverTick);
 };
 bool StartRecord(int slot, RecordStart start = RecordStart::Normal, int frames = 0);
 // Zero selects all completed frames.
 std::shared_ptr<const RecordingClip> GetClip(int slot, int frames);
+std::shared_ptr<const RecordingClip> ToBuffer(int slot, int frames);
 bool StopRecord(int slot); // stops
 bool IsRecording(int slot);
 // Checks for active recordings.

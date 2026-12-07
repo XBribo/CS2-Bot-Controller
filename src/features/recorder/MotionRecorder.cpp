@@ -25,6 +25,8 @@
 
 #include <convar.h>
 #include <const.h>
+#include <engine2/ivengineserver2.h>
+#include <engine2/gameshareddefs.h>
 #include <engine2/isource2server.h>
 #include <playerslot.h>
 
@@ -481,7 +483,16 @@ std::shared_ptr<const RecordingClip> GetClip(int slot, int frames)
     if (!ValidSlot(slot) || frames < 0) return {};
     RecordState& r = g_rec[slot];
     std::scoped_lock lock(r.mu);
-    return r.buffer.Snapshot(static_cast<size_t>(frames), r.recording.load());
+    auto clip = r.buffer.Snapshot(static_cast<size_t>(frames), r.recording.load());
+    return clip && clip->FitsClipView() ? clip : nullptr;
+}
+
+std::shared_ptr<const RecordingClip> ToBuffer(int slot, int frames)
+{
+    if (!ValidSlot(slot)) return {};
+    RecordState& r = g_rec[slot];
+    std::scoped_lock lock(r.mu);
+    return r.buffer.ToBuffer(frames, r.recording.load());
 }
 
 bool StopRecord(int slot)
@@ -620,6 +631,8 @@ void OnRecordCommandPost(int slot, void* services)
 
     MovementSnapshot post{};
     if (!ReadSnapshot(slot, services, post)) return;
+    const auto* globals = dispatch::g_engine->GetServerGlobals();
+    const int serverTick = globals ? globals->tickcount : -1;
 
     // Read inventory after this command's native weapon processing.
     void* ws = r.liveWs.load(std::memory_order_relaxed);
@@ -677,7 +690,7 @@ void OnRecordCommandPost(int slot, void* services)
         t.eventDropReleaseQuatY = r.pendingDropEvent.releaseQuaternion[1];
         t.eventDropReleaseQuatZ = r.pendingDropEvent.releaseQuaternion[2];
         t.eventDropReleaseQuatW = r.pendingDropEvent.releaseQuaternion[3];
-        if (r.buffer.Append(t, r.pendingCommand, r.pendingSubs, r.pendingHistory)) FinishRecordingLocked(slot, r);
+        if (r.buffer.Append(t, r.pendingCommand, r.pendingSubs, r.pendingHistory, serverTick)) FinishRecordingLocked(slot, r);
         else
             r.ResetCommand();
     }

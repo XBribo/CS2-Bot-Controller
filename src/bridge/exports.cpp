@@ -11,7 +11,6 @@
 #include "plugin.h"
 
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -236,15 +235,16 @@ struct ClipView
     int tickCount, subCount, historySize;
 };
 
-// The owner pins all four buffers.
-extern "C" BC_EXPORT void* BotController_AcquireClip(int slot, int frames, ClipView* view) noexcept
+static void* AcquireClip(int slot, int frames, ClipView* view, ClipOwner (*acquire)(int, int)) noexcept
 {
     if (!view) return nullptr;
     try
     {
-        auto clip = cs2bc::motion_recorder::GetClip(slot, frames);
-        constexpr auto maxCount = std::numeric_limits<int>::max();
-        if (!clip || clip->ticks.size() > maxCount || clip->subs.size() > maxCount || clip->inputHistory.size() > maxCount) return nullptr;
+        // Handle allocation precedes the mode switch.
+        auto owner = std::make_unique<ClipOwner>();
+        auto& clip = *owner;
+        clip = acquire(slot, frames);
+        if (!clip) return nullptr;
         *view = { clip->ticks.data(),
                   clip->subs.data(),
                   clip->commands.data(),
@@ -252,12 +252,31 @@ extern "C" BC_EXPORT void* BotController_AcquireClip(int slot, int frames, ClipV
                   static_cast<int>(clip->ticks.size()),
                   static_cast<int>(clip->subs.size()),
                   static_cast<int>(clip->inputHistory.size()) };
-        return new ClipOwner(std::move(clip));
+        return owner.release();
     }
     catch (const std::exception&)
     {
         return nullptr;
     }
+}
+
+extern "C" BC_EXPORT void* BotController_AcquireClip(int slot, int frames, ClipView* view) noexcept
+{
+    return AcquireClip(slot, frames, view, cs2bc::motion_recorder::GetClip);
+}
+
+extern "C" BC_EXPORT void* BotController_ToBuffer(int slot, int frames, ClipView* view) noexcept
+{
+    return AcquireClip(slot, frames, view, cs2bc::motion_recorder::ToBuffer);
+}
+
+extern "C" BC_EXPORT const int32_t* BotController_GetClipMetadata(const void* owner, uint64_t* sessionId, uint64_t* firstFrameIndex)
+{
+    if (!owner || !sessionId || !firstFrameIndex) return nullptr;
+    const auto& clip = **static_cast<const ClipOwner*>(owner);
+    *sessionId = clip.sessionId;
+    *firstFrameIndex = clip.firstFrameIndex;
+    return clip.serverTicks.data();
 }
 
 extern "C" BC_EXPORT void BotController_ReleaseClip(void* owner) { delete static_cast<ClipOwner*>(owner); }

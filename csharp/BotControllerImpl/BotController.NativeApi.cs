@@ -86,6 +86,12 @@ namespace BotControllerApi
         private static extern nint BotController_AcquireClip(int slot, int frames, out ClipView view);
 
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
+        private static extern nint BotController_ToBuffer(int slot, int frames, out ClipView view);
+
+        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
+        private static extern nint BotController_GetClipMetadata(nint owner, out ulong sessionId, out ulong firstFrameIndex);
+
+        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern void BotController_ReleaseClip(nint owner);
 
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
@@ -269,17 +275,37 @@ namespace BotControllerApi
             private ClipView _view;
             private NativeClip() { }
 
-            internal static NativeClip? Acquire(int slot, int frames)
+            internal static NativeClip? Snapshot(int slot, int frames)
             {
                 var clip = new NativeClip();
-                clip._owner = BotController_AcquireClip(slot, frames, out clip._view);
-                return clip._owner == 0 ? null : clip;
+                return clip.Attach(BotController_AcquireClip(slot, frames, out clip._view));
+            }
+
+            internal static NativeClip? ToBuffer(int slot, int frames)
+            {
+                var clip = new NativeClip();
+                return clip.Attach(BotController_ToBuffer(slot, frames, out clip._view));
+            }
+
+            private NativeClip? Attach(nint owner)
+            {
+                _owner = owner;
+                return owner == 0 ? null : this;
             }
 
             internal ReadOnlySpan<ReplayTick> Ticks => new((void*)_view.Ticks, _view.TickCount);
             internal ReadOnlySpan<SubtickMove> Subticks => new((void*)_view.Subticks, _view.SubCount);
             internal ReadOnlySpan<ReplayCommandFrame> Commands => new((void*)_view.Commands, _view.TickCount);
             internal ReadOnlySpan<byte> History => new((void*)_view.History, _view.HistorySize);
+            internal RecordingClip Copy()
+            {
+                var ticks = BotController_GetClipMetadata(_owner, out var session, out var first);
+                return new(Ticks.ToArray(), Subticks.ToArray(), Commands.ToArray(), History.ToArray())
+                {
+                    Metadata = new(session, first, new ReadOnlySpan<int>((void*)ticks, _view.TickCount).ToArray())
+                };
+            }
+
             public void Dispose()
             {
                 if (_owner != 0) BotController_ReleaseClip(_owner);
@@ -291,8 +317,14 @@ namespace BotControllerApi
         public static RecordingClip? GetClip(int slot, int? frames = null)
         {
             if (frames is <= 0) throw new ArgumentOutOfRangeException(nameof(frames));
-            using var clip = NativeClip.Acquire(slot, frames ?? 0);
-            return clip is null ? null : new(clip.Ticks.ToArray(), clip.Subticks.ToArray(), clip.Commands.ToArray(), clip.History.ToArray());
+            using var clip = NativeClip.Snapshot(slot, frames ?? 0);
+            return clip?.Copy();
+        }
+
+        public static RecordingClip? ToBuffer(int slot, int frames)
+        {
+            using var clip = NativeClip.ToBuffer(slot, frames);
+            return clip?.Copy();
         }
 
         // ---- replay ----

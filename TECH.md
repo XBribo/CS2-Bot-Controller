@@ -53,11 +53,11 @@ Check `_bots` before use and release it on provider unload.
 
 ## API reference
 
-Use player slots (0–63), not user IDs. See [`IBotControllerApi`](csharp/BotControllerApi/IBotControllerApi.cs) for methods and [Types.cs](csharp/BotControllerApi/Types.cs) for shared types.
+Use player slots (0–63). See [`IBotControllerApi`](csharp/BotControllerApi/IBotControllerApi.cs) for methods and [BotControllerApi](csharp/BotControllerApi) for shared types.
 
 | Call | Behavior |
 | --- | --- |
-| `Lock`, `GetWeaponLock` | `Aim` freezes aim; `All` pauses AI, not physics. Use `LockTarget.Slot1` through `Slot5` for weapon locks. |
+| `Lock`, `GetWeaponLock` | `Aim` freezes aim; `All` pauses AI. Use `LockTarget.Slot1` through `Slot5` for weapon locks. |
 | `InjectUsercmd` | Uses engine `IN_*` button masks. Zero duration means one command. Returns a positive token or `-1` on failure. |
 | `StartUsercmdMovement`, `StartUsercmdSuppression` | Return tokens for cancellation. Movement is clamped to `[-1, 1]`. |
 | `BuyPlanItemCount` | Returns `-1` for no plan, `0` to skip buying, or the item count. |
@@ -75,8 +75,15 @@ Register the pawn with `SetReplayPawn` first. Each frame is one completed comman
 | `StartRecord(slot, RecordStart.KeepLast(n))` | Keep the last `n` frames. Stopping discards the buffer. |
 | `StartRecord(slot, RecordStart.StopAfter(n))` | Stop at `n` frames and keep the clip. |
 | `StartRecord(slot, RecordStart.FromBuffer(n))` | Switch to normal recording, keeping up to `n` buffered frames. |
+| `ToBuffer(slot, n)` | Returns the full normal recording and resumes rolling recording. The new window keeps up to the last `n` frames. |
 
 `GetClip(slot)` copies all completed frames; `GetClip(slot, n)` copies up to the last `n`. Neither stops recording. Both return `null` if no frame is complete.
+
+`GetClip` and `ToBuffer` return clips with three fields in `Metadata`:
+
+- `SessionId` identifies the recording within one native plugin load. Mode changes preserve it.
+- `FirstFrameIndex` is the zero-based session index of the clip's first frame. The pair `(SessionId, FirstFrameIndex + i)` identifies frame `i` across clips.
+- `ServerTicks[i]` is the server tick captured for frame `i`. It aligns frames with game events. `-1` means unavailable.
 
 To replay, register the target pawn, call `LoadReplay(target, clip)`, then `StartReplay(target)`. Use the recording's tickrate.
 
