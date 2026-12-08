@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <limits>
 #include <type_traits>
+#include <utility>
 
 namespace cs2bc::motion_recorder {
 inline std::array<uint8_t, 4> HistoryLengthPrefix(size_t length)
@@ -13,13 +16,20 @@ inline std::array<uint8_t, 4> HistoryLengthPrefix(size_t length)
              static_cast<uint8_t>(length >> 16), static_cast<uint8_t>(length >> 24) };
 }
 
+inline bool RecordingClip::FitsClipView() const
+{
+    constexpr auto max = std::numeric_limits<int>::max();
+    return ticks.size() <= max && subs.size() <= max && inputHistory.size() <= max;
+}
+
 inline void RecordingClip::Append(const ReplayTick& tick,
                                   const ReplayCommandFrameData& command,
                                   std::span<const SubtickMove> moves,
-                                  const std::string& history)
+                                  const std::string& history, int32_t serverTick)
 {
     ticks.push_back(tick);
     commands.push_back(command);
+    serverTicks.push_back(serverTick);
     subs.insert(subs.end(), moves.begin(), moves.end());
     const auto prefix = HistoryLengthPrefix(history.size());
     inputHistory.insert(inputHistory.end(), prefix.begin(), prefix.end());
@@ -35,12 +45,14 @@ struct RecordingBuffer
         ReplayCommandFrameData command;
         std::vector<SubtickMove> moves;
         std::string history;
+        int32_t serverTick;
     };
     struct Offset
     {
         size_t subs, history;
     };
     static constexpr size_t IndexStride = 64;
+    // Rolling mode uses only sessionId and firstFrameIndex here.
     std::shared_ptr<RecordingClip> linear = std::make_shared<RecordingClip>();
     std::vector<Offset> index;
     std::vector<Frame> window;
@@ -120,11 +132,14 @@ struct RecordingBuffer
     std::shared_ptr<RecordingClip> WindowTail(size_t count, std::vector<Offset>* offsets = nullptr) const
     {
         auto clip = std::make_shared<RecordingClip>();
-        for (size_t i = window.size() - std::min(count, window.size()); i < window.size(); ++i)
+        const size_t first = window.size() - std::min(count, window.size());
+        clip->sessionId = linear->sessionId;
+        clip->firstFrameIndex = linear->firstFrameIndex + first;
+        for (size_t i = first; i < window.size(); ++i)
         {
             const auto& frame = WindowFrame(i);
             if (offsets) IndexNext(*clip, *offsets);
-            clip->Append(frame.tick, frame.command, frame.moves, frame.history);
+            clip->Append(frame.tick, frame.command, frame.moves, frame.history, frame.serverTick);
         }
         return clip;
     }
@@ -145,6 +160,8 @@ struct RecordingBuffer
             (active && (mode != RecordStart::Normal || start != RecordStart::Normal)))
             return false;
         linear = std::make_shared<RecordingClip>();
+        static std::atomic<uint64_t> nextSessionId{ 1 };
+        linear->sessionId = nextSessionId.fetch_add(1, std::memory_order_relaxed);
         index.clear();
         mode = start;
         limit = frames;
@@ -160,22 +177,71 @@ struct RecordingBuffer
     }
 
     // True marks the final fixed-length frame.
-    bool Append(const ReplayTick& tick, const ReplayCommandFrameData& command, std::vector<SubtickMove>& moves, std::string& history)
+    bool Append(const ReplayTick& tick, const ReplayCommandFrameData& command, std::vector<SubtickMove>& moves,
+                std::string& history, int32_t serverTick)
     {
         if (mode == RecordStart::KeepLast)
         {
             const bool full = window.size() == static_cast<size_t>(limit);
             Frame& frame = full ? window[head] : window.emplace_back();
-            if (full) head = (head + 1) % window.size();
+            if (full)
+            {
+                head = (head + 1) % window.size();
+                ++linear->firstFrameIndex;
+            }
             frame.tick = tick;
+            frame.serverTick = serverTick;
             frame.command = command;
             frame.moves.swap(moves);
             frame.history.swap(history);
             return false;
         }
         IndexNext(*linear, index);
-        linear->Append(tick, command, moves, history);
+        linear->Append(tick, command, moves, history, serverTick);
         return mode == RecordStart::StopAfter && linear->ticks.size() == static_cast<size_t>(limit);
+    }
+
+    Offset NextOffset(size_t i, Offset offset) const
+    {
+        uint32_t size = 0;
+        for (unsigned shift = 0; shift < 32; shift += 8)
+            size |= uint32_t{ linear->inputHistory[offset.history++] } << shift;
+        return { offset.subs + linear->ticks[i].numSubtick, offset.history + size };
+    }
+
+    Offset OffsetAt(size_t first) const
+    {
+        const size_t block = first / IndexStride;
+        auto offset = index[block];
+        for (size_t i = block * IndexStride; i < first; ++i) offset = NextOffset(i, offset);
+        return offset;
+    }
+
+    std::shared_ptr<const RecordingClip> ToBuffer(int frames, bool active)
+    {
+        if (!active || mode != RecordStart::Normal || frames <= 0 || linear->ticks.empty() || !linear->FitsClipView()) return {};
+        const auto& src = *linear;
+        const size_t count = std::min(static_cast<size_t>(frames), src.ticks.size());
+        const size_t first = src.ticks.size() - count;
+        std::vector<Frame> tail;
+        tail.reserve(count);
+        auto offset = OffsetAt(first);
+        for (size_t i = first; i < src.ticks.size(); ++i)
+        {
+            const auto next = NextOffset(i, offset);
+            tail.push_back({ src.ticks[i], src.commands[i], { src.subs.begin() + offset.subs, src.subs.begin() + next.subs },
+                             { src.inputHistory.begin() + offset.history + sizeof(uint32_t), src.inputHistory.begin() + next.history },
+                             src.serverTicks[i] });
+            offset = next;
+        }
+        auto rolling = std::make_shared<RecordingClip>();
+        rolling->sessionId = src.sessionId;
+        rolling->firstFrameIndex = src.firstFrameIndex + first;
+        window.swap(tail);
+        index.clear();
+        mode = RecordStart::KeepLast;
+        limit = frames;
+        return std::exchange(linear, std::move(rolling));
     }
 
     std::shared_ptr<const RecordingClip> Snapshot(size_t frames, bool active) const
@@ -185,20 +251,13 @@ struct RecordingBuffer
         if (src.ticks.empty()) return {};
         if (!frames || frames >= src.ticks.size()) return active ? std::make_shared<RecordingClip>(src) : linear;
         const size_t first = src.ticks.size() - frames;
-        const size_t block = first / IndexStride;
-        auto [subs, history] = index[block];
-        for (size_t i = block * IndexStride; i < first; ++i)
-        {
-            uint32_t size = 0;
-            for (unsigned shift = 0; shift < 32; shift += 8)
-                size |= uint32_t{ src.inputHistory[history++] } << shift;
-            history += size;
-            subs += src.ticks[i].numSubtick;
-        }
+        const auto [subs, history] = OffsetAt(first);
         return std::make_shared<RecordingClip>(RecordingClip{ { src.ticks.begin() + first, src.ticks.end() },
                                                               { src.subs.begin() + subs, src.subs.end() },
                                                               { src.commands.begin() + first, src.commands.end() },
-                                                              { src.inputHistory.begin() + history, src.inputHistory.end() } });
+                                                              { src.inputHistory.begin() + history, src.inputHistory.end() },
+                                                              { src.serverTicks.begin() + first, src.serverTicks.end() },
+                                                              src.sessionId, src.firstFrameIndex + first });
     }
 };
 } // namespace cs2bc::motion_recorder

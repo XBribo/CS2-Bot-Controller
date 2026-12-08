@@ -3,6 +3,7 @@
 param(
     [switch]$Windows,
     [switch]$Linux,
+    [switch]$CSharp,
     [switch]$Clean,
     [switch]$SkipCsharp,
     [string]$Config = "Release",
@@ -21,8 +22,8 @@ $DistLin = Join-Path $Root "dist/linux"
 $DistCss = Join-Path $Root "dist/CounterStrikeSharp"
 $DistSw2 = Join-Path $Root "dist/SwiftlyS2"
 
-# Default to both platforms.
-if (-not ($Windows -or $Linux)) {
+if ($CSharp -and $SkipCsharp) { throw "-CSharp and -SkipCsharp cannot be combined." }
+if (-not ($Windows -or $Linux -or $CSharp)) {
     $Windows = $true; $Linux = $true
 }
 
@@ -179,7 +180,6 @@ $winPkg = $null; $linPkg = $null
 if ($Windows) { $winPkg = Build-Windows }
 if ($Linux) { $linPkg = Build-Linux }
 
-Write-Step "Dist (Metamod)"
 if ($Windows) { Build-Dist $winPkg $DistWin }
 if ($Linux) { Build-Dist $linPkg $DistLin }
 

@@ -37,6 +37,9 @@ namespace BotControllerApi
         // Copies completed frames.
         RecordingClip? GetClip(int slot, int? frames = null);
 
+        // Returns the full clip and keeps its tail in the rolling buffer.
+        RecordingClip? ToBuffer(int slot, int frames) => null;
+
         // ---- replay ----
 
         bool LoadReplay(int slot, RecordingClip clip);

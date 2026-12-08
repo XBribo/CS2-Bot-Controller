@@ -6,7 +6,7 @@ namespace BotControllerApi
     {
         private volatile bool _active = true;
 
-        public int ApiVersion => 2;
+        public int ApiVersion => 3;
 
         public void Dispose() => _active = false;
 
@@ -24,6 +24,7 @@ namespace BotControllerApi
         public bool StopRecord(int slot) => _active && BotController.StopRecord(slot);
         public int RecordedTickCount(int slot) => _active ? BotController.RecordedTickCount(slot) : 0;
         public RecordingClip? GetClip(int slot, int? frames = null) => _active ? BotController.GetClip(slot, frames) : null;
+        public RecordingClip? ToBuffer(int slot, int frames) => _active ? BotController.ToBuffer(slot, frames) : null;
 
         // ---- replay ----
         public bool LoadReplay(int slot, RecordingClip clip) => _active && BotController.LoadReplay(slot, clip);

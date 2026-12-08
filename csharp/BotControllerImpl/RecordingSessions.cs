@@ -71,7 +71,7 @@ internal sealed class RecordingSessions(
             return "No recording.";
         _recordingFiles.Remove(slot);
         BotController.StopRecord(slot);
-        var clip = BotController.NativeClip.Acquire(slot, 0);
+        var clip = BotController.NativeClip.Snapshot(slot, 0);
         if (clip is null) return "Nothing recorded.";
         ulong mapGeneration = _mapGeneration;
         _savingSlots.Add(slot);
