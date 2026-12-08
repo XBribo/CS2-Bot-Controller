@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="License"></a>
 </p>
 
-[Quick Start](#quick-start) · [Commands](#commands) · [Record and Replay](#record-and-replay) · [Developer Guide](TECH.md)
+[Docs](https://xbribo.github.io/docs/controller/) · [Quick Start](#quick-start) · [Commands](#commands) · [Record and Replay](#record-and-replay)
 
 </div>
 
