@@ -15,7 +15,9 @@ std::atomic<uint64_t> g_aimLocks{ 0 };
 
 } // namespace
 
-bool HasAnyLock() { return g_allLocks.load(std::memory_order_relaxed) != 0 || g_aimLocks.load(std::memory_order_relaxed) != 0; }
+bool HasAnyAllLock() { return g_allLocks.load(std::memory_order_relaxed) != 0; }
+
+bool HasAnyLock() { return HasAnyAllLock() || g_aimLocks.load(std::memory_order_relaxed) != 0; }
 
 bool GetAll(int slot) { return (g_allLocks.load(std::memory_order_relaxed) & (uint64_t{ 1 } << slot)) != 0; }
 

@@ -34,6 +34,7 @@ struct Binding
     uint32_t pawnHandle = 0;
     uint32_t controllerHandle = 0;
     void* controller = nullptr;
+    bool operator==(const Binding&) const = default;
 };
 std::array<Binding, kMaxSlots> g_bindings{};
 std::array<std::mutex, kMaxSlots> g_bindingMutexes;
@@ -88,10 +89,7 @@ Binding RegisteredBinding(int slot)
         registered = g_bindings[slot];
     }
     if (!registered.pawn) return {};
-    const Binding current = CurrentBinding(slot);
-    if (current.pawn == registered.pawn && current.services == registered.services && current.pawnHandle == registered.pawnHandle &&
-        current.controllerHandle == registered.controllerHandle && current.controller == registered.controller)
-        return registered;
+    if (CurrentBinding(slot) == registered) return registered;
     motion_recorder::InvalidateSlot(slot);
     BC_LOG_WARN("slot %d: pawn changed; stopped", slot);
     return {};
@@ -109,18 +107,18 @@ void* ReadWeaponServices(const Binding& binding)
         return nullptr;
     return weapons;
 }
-} // namespace
 
-// Registers only the controller's current pawn.
-bool SetReplayPawn(int slot, void* pawn)
+// Input binds the current pawn; explicit registrations must also match the caller's pointer.
+bool BindPawn(int slot, void* expectedPawn)
 {
-    if (!ValidSlot(slot) || !pawn)
+    if (!ValidSlot(slot)) return false;
+    const Binding registered = RegisteredBinding(slot);
+    if (registered.pawn)
     {
-        BC_LOG_WARN("slot %d: invalid pawn registration", slot);
+        if (!expectedPawn || registered.pawn == expectedPawn) return true;
+        BC_LOG_WARN("slot %d: registration failed (player pawn mismatch)", slot);
         return false;
     }
-    const Binding registered = RegisteredBinding(slot);
-    if (registered.pawn == pawn) return true;
     if (motion_recorder::IsRecording(slot) || motion_recorder::IsReplaying(slot))
     {
         BC_LOG_WARN("slot %d: registration failed (session active)", slot);
@@ -128,7 +126,7 @@ bool SetReplayPawn(int slot, void* pawn)
     }
     const char* failure = "player pawn mismatch";
     const Binding current = CurrentBinding(slot, &failure);
-    if (current.pawn != pawn)
+    if (!current.pawn || (expectedPawn && current.pawn != expectedPawn))
     {
         BC_LOG_WARN("slot %d: registration failed (%s)", slot, failure);
         return false;
@@ -141,6 +139,9 @@ bool SetReplayPawn(int slot, void* pawn)
     g_registeredSlots.fetch_or(uint64_t{ 1 } << slot, std::memory_order_release);
     return true;
 }
+} // namespace
+
+bool SetReplayPawn(int slot, void* pawn) { return pawn && BindPawn(slot, pawn); }
 
 // Clears Pawn registration; retains recordings.
 void ClearReplayPawn(int slot)
@@ -186,11 +187,7 @@ void* CurrentWeaponServices(int slot) { return ReadWeaponServices(CurrentBinding
 void* RegisteredWeaponServices(int slot) { return ReadWeaponServices(RegisteredBinding(slot)); }
 
 // New input requests explicitly bind the current pawn.
-bool BindCurrentPawn(int slot)
-{
-    if (RegisteredBinding(slot).pawn) return true;
-    return SetReplayPawn(slot, CurrentBinding(slot).pawn);
-}
+bool BindCurrentPawn(int slot) { return BindPawn(slot, nullptr); }
 
 // Reads the service's owner slot.
 int ServicesToSlot(void* services)

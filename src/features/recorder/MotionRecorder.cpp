@@ -538,6 +538,11 @@ bool IsRecording(int slot) { return ValidSlot(slot) && g_rec[slot].recording.loa
 // Checks for active recordings.
 bool HasAnyRecording() { return g_recordingSlots.load(std::memory_order_acquire) != 0; }
 
+uint64_t ActiveSessionSlots()
+{
+    return g_recordingSlots.load(std::memory_order_acquire) | g_replayingSlots.load(std::memory_order_acquire);
+}
+
 int RecordedTickCount(int slot)
 {
     if (!ValidSlot(slot)) return -1;

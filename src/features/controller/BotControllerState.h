@@ -8,6 +8,7 @@ namespace bot_controller_state {
 constexpr int kMaxSlots = 64;
 
 // Checks for active locks before resolving entities.
+bool HasAnyAllLock();
 bool HasAnyLock();
 
 // All lock: Update + Upkeep.

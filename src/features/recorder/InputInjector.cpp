@@ -124,9 +124,9 @@ std::array<std::vector<UsercmdMovement>, kMaxSlots> g_usercmdMovements{};
 std::array<uint64_t, kMaxSlots> g_controlledButtons{};
 std::mutex g_usercmdInjectionMutex;
 std::atomic<uint64_t> g_usercmdWorkSlots{ 0 };
-std::atomic<int64_t> g_nextUsercmdInjectionId{ 1 };
-std::atomic<int64_t> g_nextUsercmdSuppressionId{ 1 };
-std::atomic<int64_t> g_nextUsercmdMovementId{ 1 };
+int64_t g_nextUsercmdInjectionId = 1;
+int64_t g_nextUsercmdSuppressionId = 1;
+int64_t g_nextUsercmdMovementId = 1;
 
 bool IsThrowableUtilityDef(int def) { return def >= 43 && def <= 48; }
 
@@ -157,38 +157,56 @@ int64_t MonotonicMilliseconds()
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// Starts button injection; returns a token.
-} // namespace
-
-int64_t InjectUsercmd(int slot, uint64_t buttonMask, int durationMs)
+// Binding may clear controls. Recheck replay after taking the queue lock.
+int64_t QueueControl(int slot, auto enqueue)
 {
-    if (!ValidSlotIndex(slot) || buttonMask == 0 || durationMs < 0 || !g_usercmdActive || motion_recorder::IsReplaying(slot)) return -1;
-    if (!pawn_binding::BindCurrentPawn(slot)) return -1;
+    if (!g_usercmdActive || motion_recorder::IsReplaying(slot) || !pawn_binding::BindCurrentPawn(slot)) return -1;
 
-    int64_t id = g_nextUsercmdInjectionId.fetch_add(1, std::memory_order_relaxed);
     std::scoped_lock lock(g_usercmdInjectionMutex);
     if (motion_recorder::IsReplaying(slot)) return -1;
-    g_usercmdInjections[slot].push_back(
-        { .id = id, .buttonMask = buttonMask, .expiresAtMs = 0, .durationMs = durationMs, .phase = UsercmdInjectionPhase::PendingPress });
+    const auto id = enqueue();
     RefreshUsercmdWorkSlot(slot);
     return id;
+}
+
+template <typename Control> bool CancelControl(int slot, int64_t id, std::array<std::vector<Control>, kMaxSlots>& queues)
+{
+    if (!ValidSlotIndex(slot) || id <= 0) return false;
+    std::scoped_lock lock(g_usercmdInjectionMutex);
+    auto& queue = queues[slot];
+    const auto it = std::ranges::find(queue, id, &Control::id);
+    if (it == queue.end()) return false;
+    queue.erase(it);
+    RefreshUsercmdWorkSlot(slot);
+    return true;
+}
+} // namespace
+
+// Starts button injection; returns a token.
+int64_t InjectUsercmd(int slot, uint64_t buttonMask, int durationMs)
+{
+    if (!buttonMask || durationMs < 0) return -1;
+    return QueueControl(slot, [&] {
+        const auto id = g_nextUsercmdInjectionId++;
+        g_usercmdInjections[slot].push_back({ .id = id,
+                                              .buttonMask = buttonMask,
+                                              .expiresAtMs = 0,
+                                              .durationMs = durationMs,
+                                              .phase = UsercmdInjectionPhase::PendingPress });
+        return id;
+    });
 }
 
 // Starts persistent movement; returns a token.
 int64_t StartUsercmdMovement(int slot, float forwardMove, float leftMove)
 {
-    if (!ValidSlotIndex(slot) || !std::isfinite(forwardMove) || !std::isfinite(leftMove) || !g_usercmdActive ||
-        motion_recorder::IsReplaying(slot))
-        return -1;
-
-    if (!pawn_binding::BindCurrentPawn(slot)) return -1;
-    int64_t id = g_nextUsercmdMovementId.fetch_add(1, std::memory_order_relaxed);
-    std::scoped_lock lock(g_usercmdInjectionMutex);
-    if (motion_recorder::IsReplaying(slot)) return -1;
-    g_usercmdMovements[slot].push_back(
-        { .id = id, .forwardMove = std::clamp(forwardMove, -1.0F, 1.0F), .leftMove = std::clamp(leftMove, -1.0F, 1.0F) });
-    RefreshUsercmdWorkSlot(slot);
-    return id;
+    if (!std::isfinite(forwardMove) || !std::isfinite(leftMove)) return -1;
+    return QueueControl(slot, [&] {
+        const auto id = g_nextUsercmdMovementId++;
+        g_usercmdMovements[slot].push_back(
+            { .id = id, .forwardMove = std::clamp(forwardMove, -1.0F, 1.0F), .leftMove = std::clamp(leftMove, -1.0F, 1.0F) });
+        return id;
+    });
 }
 
 // Updates a movement token.
@@ -209,21 +227,7 @@ bool UpdateUsercmdMovement(int slot, int64_t movementId, float forwardMove, floa
 }
 
 // Cancels a movement token.
-bool CancelUsercmdMovement(int slot, int64_t movementId)
-{
-    if (!ValidSlotIndex(slot) || movementId <= 0) return false;
-
-    std::scoped_lock lock(g_usercmdInjectionMutex);
-    auto& movements = g_usercmdMovements[slot];
-    for (auto it = movements.begin(); it != movements.end(); ++it)
-    {
-        if (it->id != movementId) continue;
-        movements.erase(it);
-        RefreshUsercmdWorkSlot(slot);
-        return true;
-    }
-    return false;
-}
+bool CancelUsercmdMovement(int slot, int64_t movementId) { return CancelControl(slot, movementId, g_usercmdMovements); }
 
 // Cancels a button-injection token.
 bool CancelUsercmdInjection(int slot, int64_t injectionId)
@@ -248,47 +252,27 @@ bool CancelUsercmdInjection(int slot, int64_t injectionId)
 // Suppresses buttons for a fixed duration.
 bool SuppressUsercmd(int slot, uint64_t buttonMask, int durationMs)
 {
-    if (!ValidSlotIndex(slot) || buttonMask == 0 || durationMs <= 0 || !g_usercmdActive || motion_recorder::IsReplaying(slot)) return false;
-    if (!pawn_binding::BindCurrentPawn(slot)) return false;
-
-    int64_t expiresAtMs = MonotonicMilliseconds() + durationMs;
-    std::scoped_lock lock(g_usercmdInjectionMutex);
-    if (motion_recorder::IsReplaying(slot)) return false;
-    g_usercmdSuppressions[slot].push_back({ .id = 0, .buttonMask = buttonMask, .expiresAtMs = expiresAtMs, .persistent = false });
-    RefreshUsercmdWorkSlot(slot);
-    return true;
+    if (!buttonMask || durationMs <= 0) return false;
+    return QueueControl(slot, [&] {
+        g_usercmdSuppressions[slot].push_back(
+            { .id = 0, .buttonMask = buttonMask, .expiresAtMs = MonotonicMilliseconds() + durationMs, .persistent = false });
+        return 0;
+    }) == 0;
 }
 
 // Starts persistent suppression; returns a token.
 int64_t StartUsercmdSuppression(int slot, uint64_t buttonMask)
 {
-    if (!ValidSlotIndex(slot) || buttonMask == 0 || !g_usercmdActive || motion_recorder::IsReplaying(slot)) return -1;
-    if (!pawn_binding::BindCurrentPawn(slot)) return -1;
-
-    int64_t id = g_nextUsercmdSuppressionId.fetch_add(1, std::memory_order_relaxed);
-    std::scoped_lock lock(g_usercmdInjectionMutex);
-    if (motion_recorder::IsReplaying(slot)) return -1;
-    g_usercmdSuppressions[slot].push_back({ .id = id, .buttonMask = buttonMask, .expiresAtMs = 0, .persistent = true });
-    RefreshUsercmdWorkSlot(slot);
-    return id;
+    if (!buttonMask) return -1;
+    return QueueControl(slot, [&] {
+        const auto id = g_nextUsercmdSuppressionId++;
+        g_usercmdSuppressions[slot].push_back({ .id = id, .buttonMask = buttonMask, .expiresAtMs = 0, .persistent = true });
+        return id;
+    });
 }
 
 // Cancels a suppression token.
-bool CancelUsercmdSuppression(int slot, int64_t suppressionId)
-{
-    if (!ValidSlotIndex(slot) || suppressionId <= 0) return false;
-
-    std::scoped_lock lock(g_usercmdInjectionMutex);
-    auto& suppressions = g_usercmdSuppressions[slot];
-    for (auto it = suppressions.begin(); it != suppressions.end(); ++it)
-    {
-        if (it->id != suppressionId) continue;
-        suppressions.erase(it);
-        RefreshUsercmdWorkSlot(slot);
-        return true;
-    }
-    return false;
-}
+bool CancelUsercmdSuppression(int slot, int64_t suppressionId) { return CancelControl(slot, suppressionId, g_usercmdSuppressions); }
 
 // Clears all pending input controls.
 void ClearUsercmdInjections(int slot)
@@ -646,10 +630,11 @@ KHook::Return<void> PlayerRunCommandPre(void* services, void* cmd) noexcept
 {
     const size_t index = g_commandFrames.size();
     g_commandFrames.push_back({});
-    if (!motion_recorder::HasAnyRecording() && !motion_recorder::HasAnyReplay() && g_usercmdWorkSlots.load(std::memory_order_acquire) == 0)
+    const auto work = motion_recorder::ActiveSessionSlots() | g_usercmdWorkSlots.load(std::memory_order_acquire);
+    if (!work || !cmd) return { KHook::Action::Ignore };
+    const int slot = pawn_binding::ServicesToSlot(services);
+    if (!ValidSlotIndex(slot) || !(work & (uint64_t{ 1 } << slot)) || FindCommandFrame(slot) || !ResolveReplayPawn(slot, services))
         return { KHook::Action::Ignore };
-    int slot = pawn_binding::ServicesToSlot(services);
-    if (!ValidSlotIndex(slot) || !cmd || FindCommandFrame(slot) || !ResolveReplayPawn(slot, services)) return { KHook::Action::Ignore };
     const uint64_t generation = motion_recorder::PawnGeneration(slot);
     auto* batch = FindCommandBatch(slot);
     if (batch && (batch->services != services || batch->generation != generation || batch->preparing)) return { KHook::Action::Ignore };
@@ -729,7 +714,8 @@ KHook::Return<void> ControllerCommandSetupPost(void* controller) noexcept
 // Hooks controller command setup.
 void EnsureControllerCommandHook(void* controller)
 {
-    if (!controller || g_controllerHookTried.exchange(true, std::memory_order_acq_rel)) return;
+    if (!controller || g_controllerHookTried.load(std::memory_order_acquire)) return;
+    if (g_controllerHookTried.exchange(true, std::memory_order_acq_rel)) return;
     void** vtable = nullptr;
     void* target = nullptr;
     if (GuardedRead(controller, 0, vtable) && vtable &&
@@ -744,7 +730,8 @@ void EnsureControllerCommandHook(void* controller)
 KHook::Return<void> SimulateUserCommandsPre(void* controller) noexcept
 {
     EnsureControllerCommandHook(controller);
-    if (!motion_recorder::HasAnyRecording() && !motion_recorder::HasAnyReplay())
+    const auto sessions = motion_recorder::ActiveSessionSlots();
+    if (!sessions)
     {
         // Pair the post callback with an inactive batch.
         g_commandBatches.push_back({ -1, nullptr });
@@ -757,15 +744,15 @@ KHook::Return<void> SimulateUserCommandsPre(void* controller) noexcept
         return { KHook::Action::Ignore };
     }
 
-    void* services = pawn_binding::ServicesForSlot(slot);
-
-    // Guard nested batches for this slot.
-    if (FindCommandBatch(slot))
+    // Inactive and nested batches still shadow any outer batch for this slot.
+    const auto work = sessions | g_usercmdWorkSlots.load(std::memory_order_acquire);
+    if (!(work & (uint64_t{ 1 } << slot)) || FindCommandBatch(slot))
     {
         g_commandBatches.push_back({ slot, nullptr });
         return { KHook::Action::Ignore };
     }
     // Publish ownership before native callbacks.
+    void* services = pawn_binding::ServicesForSlot(slot);
     g_commandBatches.push_back({ slot, services, motion_recorder::PawnGeneration(slot) });
 
     return { KHook::Action::Ignore };

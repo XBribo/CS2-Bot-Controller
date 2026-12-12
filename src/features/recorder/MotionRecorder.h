@@ -185,6 +185,8 @@ bool StopRecord(int slot); // stops
 bool IsRecording(int slot);
 // Checks for active recordings.
 bool HasAnyRecording();
+// Candidate slots only; callbacks still validate the live pawn and generation.
+uint64_t ActiveSessionSlots();
 // Ends runtime state and retains recordings.
 void InvalidateSlot(int slot);
 // Pawn session ID for callbacks and async work.

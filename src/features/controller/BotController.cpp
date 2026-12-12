@@ -59,7 +59,7 @@ bool ApplyReplayEyeAnglesInternal(void* pawn, float pitch, float yaw)
 KHook::Return<void> HookedUpdate(void* bot) noexcept
 {
     buy_controller_hooks::UpdatePending(bot);
-    if (!bot_controller_state::HasAnyLock() && !motion_recorder::HasAnyReplay()) return { KHook::Action::Ignore };
+    if (!bot_controller_state::HasAnyAllLock() && !motion_recorder::HasAnyReplay()) return { KHook::Action::Ignore };
     int slot = CCSBotToSlot(bot);
     if (slot >= 0 && (bot_controller_state::GetAll(slot) || motion_recorder::IsReplaying(slot)))
     {
