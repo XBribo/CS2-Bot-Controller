@@ -19,10 +19,14 @@ bool Install(const nlohmann::json& gd, const cs2_sdk::modules::ModuleInfo& serve
 // Disable + remove the hooks.
 void Remove();
 
-const char* Status();
-
-// Checks required recorder hooks.
-bool RecorderReady();
+// A null reason means the required hooks are active.
+struct HookIssues
+{
+    const char* input;
+    const char* recording;
+    const char* replay;
+};
+HookIssues GetHookIssues();
 
 void AdvanceRecordingBatch(int slot, uint64_t previousGeneration);
 

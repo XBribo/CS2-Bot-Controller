@@ -122,6 +122,9 @@ namespace BotControllerApi
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern void BotController_ResetPawn(int slot);
 
+        [DllImport("BotController", EntryPoint = "BotController_CancelReplayLoad", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void CancelReplayLoad(int slot, ulong generation);
+
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_StopReplay(int slot);
 

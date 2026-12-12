@@ -254,9 +254,11 @@ CON_COMMAND_F(bc_status, // NOLINT(bugprone-throwing-static-initialization,misc-
               "bc_status  Print a concise BotController status summary.",
               FCVAR_NONE)
 {
-    commands::PrintToCaller(context, "[BC] hooks: weapon=%s bot=%s input=%s drop=%s buy=%s\n", weapon_locker_hooks::Status(),
-                            bot_controller_hooks::Status(), input_injector::Status(), motion_recorder::DropHookStatus(),
-                            buy_controller_hooks::Status());
+    const auto issues = input_injector::GetHookIssues();
+    commands::PrintToCaller(context, "[BC] hooks: weapon=%s bot=%s input=%s recording=%s replay=%s drop=%s buy=%s\n",
+                            weapon_locker_hooks::Status(), bot_controller_hooks::Status(), issues.input ? issues.input : "ok",
+                            issues.recording ? issues.recording : "ok", issues.replay ? issues.replay : "ok",
+                            motion_recorder::DropHookStatus(), buy_controller_hooks::Status());
 
     bool printedReplayHeader = false;
     for (int s = 0; s < motion_recorder::kMaxSlots; ++s)
@@ -270,7 +272,9 @@ CON_COMMAND_F(bc_status, // NOLINT(bugprone-throwing-static-initialization,misc-
                 commands::PrintToCaller(context, "[BC] replay slots:\n");
                 printedReplayHeader = true;
             }
-            commands::PrintToCaller(context, "[BC]   replay slot %2d cursor=%d total=%d\n", s, cursor, total);
+            if (cursor < 0) commands::PrintToCaller(context, "[BC]   replay slot %2d loaded (idle) total=%d\n", s, total);
+            else
+                commands::PrintToCaller(context, "[BC]   replay slot %2d cursor=%d total=%d\n", s, cursor, total);
         }
     }
     if (!printedReplayHeader) commands::PrintToCaller(context, "[BC] replay: none\n");

@@ -407,6 +407,11 @@ extern "C" BC_EXPORT void BotController_ResetPawns() { cs2bc::dispatch::ResetAll
 // Ends a disconnected player's session.
 extern "C" BC_EXPORT void BotController_ResetPawn(int slot) { cs2bc::dispatch::ResetSlot(slot); }
 
+extern "C" BC_EXPORT void BotController_CancelReplayLoad(int slot, uint64_t generation)
+{
+    cs2bc::motion_recorder::CancelReplayLoad(slot, generation);
+}
+
 extern "C" BC_EXPORT int BotController_StopReplay(int slot) { return cs2bc::motion_recorder::StopReplay(slot) ? 0 : -1; }
 
 // Replay cursor; negative when inactive.

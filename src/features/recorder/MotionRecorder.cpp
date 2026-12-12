@@ -462,7 +462,13 @@ bool InstallDropReleasePose(void* outerDrop, void* buildTransform)
 
 bool StartRecord(int slot, RecordStart start, int frames)
 {
-    if (!ValidSlot(slot) || !input_injector::RecorderReady() || !input_injector::pawn_binding::ServicesForSlot(slot)) return false;
+    if (!ValidSlot(slot)) return false;
+    if (const auto* issue = input_injector::GetHookIssues().recording)
+    {
+        BC_LOG_WARN("recording unavailable: %s", issue);
+        return false;
+    }
+    if (!input_injector::pawn_binding::ServicesForSlot(slot)) return false;
     RecordState& r = g_rec[slot];
     std::scoped_lock lock(r.mu, g_rep[slot].mu);
     if (g_rep[slot].playing.load() || !r.buffer.Start(start, frames, r.recording.load())) return false;
@@ -500,6 +506,12 @@ bool StopRecord(int slot)
     if (!ValidSlot(slot)) return false;
     if (g_rec[slot].recording.load(std::memory_order_acquire)) InvalidateSlot(slot);
     return true;
+}
+
+void AbortRecord(int slot, const char* reason)
+{
+    BC_LOG_WARN("slot %d: %s; recording stopped", slot, reason);
+    StopRecord(slot);
 }
 
 // Ends the session and retains recorded data.
@@ -629,13 +641,12 @@ void OnRecordCommandPost(int slot, void* services)
     RecordState& r = g_rec[slot];
     if (!r.recording.load(std::memory_order_acquire)) return;
     const uint64_t generation = PawnGeneration(slot);
-    {
-        std::scoped_lock lock(r.mu);
-        if (!r.havePre || !r.havePendingCommand) return;
-    }
-
     MovementSnapshot post{};
-    if (!ReadSnapshot(slot, services, post)) return;
+    if (!ReadSnapshot(slot, services, post))
+    {
+        if (generation == PawnGeneration(slot)) AbortRecord(slot, "post-command snapshot unavailable");
+        return;
+    }
     const auto* globals = dispatch::g_engine->GetServerGlobals();
     const int serverTick = globals ? globals->tickcount : -1;
 
@@ -654,8 +665,12 @@ void OnRecordCommandPost(int slot, void* services)
 
     {
         std::unique_lock lk(r.mu);
-        if (!r.recording.load(std::memory_order_acquire) || generation != PawnGeneration(slot) || !r.havePre || !r.havePendingCommand)
-            return;
+        if (!r.recording.load(std::memory_order_acquire) || generation != PawnGeneration(slot)) return;
+        if (!r.havePre || !r.havePendingCommand)
+        {
+            lk.unlock();
+            return AbortRecord(slot, "incomplete command");
+        }
         if (def >= 0) r.currentDef.store(def, std::memory_order_relaxed);
         for (const auto& candidate : dropped)
         {
@@ -669,9 +684,7 @@ void OnRecordCommandPost(int slot, void* services)
         if ((r.pendingEventFlags & ReplayEventDrop) != 0 && (r.pendingDropEvent.vectorFlags & ReplayDropReleasePose) == 0)
         {
             lk.unlock();
-            BC_LOG_WARN("slot %d: drop release pose unavailable; recording stopped", slot);
-            StopRecord(slot);
-            return;
+            return AbortRecord(slot, "drop release pose unavailable");
         }
 
         ReplayTick t{};
@@ -846,13 +859,13 @@ bool LoadReplay(int slot,
 
 bool StartReplay(int slot, bool loop)
 {
-    if (!ValidSlot(slot) || IsRecording(slot) || !input_injector::RecorderReady() || !input_injector::pawn_binding::ServicesForSlot(slot))
-        return false;
-    if (!bot_controller_hooks::ReplayViewReady())
+    if (!ValidSlot(slot) || IsRecording(slot)) return false;
+    if (const auto* issue = input_injector::GetHookIssues().replay)
     {
-        BC_LOG_WARN("replay: view unavailable");
+        BC_LOG_WARN("replay unavailable: %s", issue);
         return false;
     }
+    if (!input_injector::pawn_binding::ServicesForSlot(slot)) return false;
     ReplayState& p = g_rep[slot];
     {
         std::scoped_lock lk(p.mu);
@@ -870,9 +883,18 @@ bool StartReplay(int slot, bool loop)
     return true;
 }
 
+void CancelReplayLoad(int slot, uint64_t generation)
+{
+    if (!ValidSlot(slot)) return;
+    auto& p = g_rep[slot];
+    // Serialize with LoadReplay's final generation check and buffer swap.
+    std::scoped_lock lock(p.mu);
+    if (generation == PawnGeneration(slot)) p.generation.fetch_add(1, std::memory_order_release);
+}
+
 bool StopReplay(int slot)
 {
-    if (!ValidSlot(slot) || IsRecording(slot)) return false;
+    if (!IsReplaying(slot)) return false;
     InvalidateSlot(slot);
     return true;
 }
@@ -1152,7 +1174,13 @@ void WriteSceneNodeOrigin(void* pawn, const MovementSnapshot& s)
     TryWriteMemoryGuarded(node, tg::g_nodeAbsOrigin, values, sizeof(values));
 }
 
-// Restores duck and ladder state.
+void RestoreMovementFlags(void* pawn, const MovementSnapshot& s)
+{
+    constexpr uint32_t mask = tg::kFlOnGround | tg::kFlDucking;
+    uint32_t flags;
+    if (SafeRead(pawn, tg::g_entFlags, flags)) WriteField(pawn, tg::g_entFlags, (flags & ~mask) | (s.entityFlags & mask));
+}
+
 void WriteMovementServiceState(void* services, const MovementSnapshot& s)
 {
     WriteField(services, tg::g_servicesDuckAmount, s.duckAmount);
@@ -1219,12 +1247,7 @@ bool PrepareReplayDropPawn(int slot, void* services, const ReplayDropEvent& even
     WriteMovementServiceState(services, pre);
     WriteField(pawn, tg::g_entMoveType, pre.moveType);
     WriteField(pawn, tg::g_entActualMoveType, pre.actualMoveType);
-    uint32_t flags = 0;
-    if (SafeRead(pawn, tg::g_entFlags, flags))
-    {
-        const uint32_t mask = tg::kFlOnGround | tg::kFlDucking;
-        WriteField(pawn, tg::g_entFlags, (flags & ~mask) | (pre.entityFlags & mask));
-    }
+    RestoreMovementFlags(pawn, pre);
     if (!bot_controller_hooks::ApplyReplayEyeAngles(slot, pawn, pre.pitch, pre.yaw)) return false;
     pawn = input_injector::ResolveReplayPawn(slot, services);
     if (!pawn) return false;
@@ -1260,6 +1283,7 @@ bool OnReplayCommandPre(int slot, void* services, const ReplayTick& tick)
         if (!IsReplaying(slot) || generation != PawnGeneration(slot)) return false;
         pawn = input_injector::ResolveReplayPawn(slot, services);
         if (!pawn) return false;
+        RestoreMovementFlags(pawn, tick.pre);
     }
     WriteVelocityToPawn(pawn, tick.pre);
     WriteMovementServiceState(services, tick.pre);
@@ -1299,14 +1323,7 @@ void OnReplayCommandPost(int slot, void* services)
     {
         WriteField(pawn, tg::g_entMoveType, t.post.moveType);
         WriteField(pawn, tg::g_entActualMoveType, t.post.actualMoveType);
-        // Restore only ground and ducking flags.
-        uint32_t live = 0;
-        uint32_t mask = tg::kFlOnGround | tg::kFlDucking;
-        if (SafeRead(pawn, tg::g_entFlags, live))
-        {
-            live = (live & ~mask) | (t.post.entityFlags & mask);
-            WriteField(pawn, tg::g_entFlags, live);
-        }
+        RestoreMovementFlags(pawn, t.post);
         if (!bot_controller_hooks::ApplyReplayEyeAngles(slot, pawn, t.post.pitch, t.post.yaw)) return;
     }
 

@@ -10,6 +10,7 @@
 #include "playercommand.h"
 
 #include "InputInjector.h"
+#include "BotController.h"
 #include "CommandHistory.h"
 #include "PawnBinding.h"
 #include "ccsbot_slot.h"
@@ -46,10 +47,7 @@ constexpr uint64_t kInMoveLeft = 1ULL << 9;
 constexpr uint64_t kInMoveRight = 1ULL << 10;
 constexpr uint64_t kMovementButtonMask = kInForward | kInBack | kInMoveLeft | kInMoveRight;
 
-void* g_addrProcessMovement = nullptr;
-void* g_addrPlayerRunCommand = nullptr;
-void* g_addrSimulateUserCommands = nullptr;
-
+const char* g_installError = "not_attempted";
 cs2_sdk::hooks::NativeHook<void, void*, void*> g_hookProcessMovement;
 cs2_sdk::hooks::NativeHook<void, void*, void*> g_hookPlayerRunCommand;
 cs2_sdk::hooks::NativeHook<void, void*> g_hookSimulateUserCommands;
@@ -74,12 +72,6 @@ struct CommandFrame
     bool replayApplied = false;
 };
 thread_local std::vector<CommandFrame> g_commandFrames;
-bool g_installed = false;
-// True once the controller batch entry is hooked.
-bool g_batchActive = false;
-// True once PlayerRunCommand is hooked
-bool g_usercmdActive = false;
-std::string g_status = "not_attempted"; // NOLINT(bugprone-throwing-static-initialization)
 
 enum class UsercmdInjectionPhase : uint8_t
 {
@@ -160,7 +152,7 @@ int64_t MonotonicMilliseconds()
 // Binding may clear controls. Recheck replay after taking the queue lock.
 int64_t QueueControl(int slot, auto enqueue)
 {
-    if (!g_usercmdActive || motion_recorder::IsReplaying(slot) || !pawn_binding::BindCurrentPawn(slot)) return -1;
+    if (!g_hookPlayerRunCommand.Active() || motion_recorder::IsReplaying(slot) || !pawn_binding::BindCurrentPawn(slot)) return -1;
 
     std::scoped_lock lock(g_usercmdInjectionMutex);
     if (motion_recorder::IsReplaying(slot)) return -1;
@@ -441,20 +433,11 @@ CommandFrame* FindCommandFrame(int slot)
 void CaptureUserCommand(int slot, void* services, const PlayerCommand& pc, const CBaseUserCmdPB& base)
 {
     const int n = base.subtick_moves_size();
-    if (n > motion_recorder::kMaxSubtickPerTick)
-    {
-        BC_LOG_WARN("slot %d: subtick limit exceeded; recording stopped", slot);
-        motion_recorder::StopRecord(slot);
-        return;
-    }
+    if (n > motion_recorder::kMaxSubtickPerTick) return motion_recorder::AbortRecord(slot, "subtick limit exceeded");
     std::string history;
     int simulationTick;
     if (!pawn_binding::CommandSimulationTick(slot, services, pc, simulationTick) || !command_history::Capture(pc, simulationTick, history))
-    {
-        BC_LOG_WARN("slot %d: invalid command history; recording stopped", slot);
-        motion_recorder::StopRecord(slot);
-        return;
-    }
+        return motion_recorder::AbortRecord(slot, "invalid command history");
     SubtickMove moves[motion_recorder::kMaxSubtickPerTick];
     for (int i = 0; i < n; ++i)
     {
@@ -650,7 +633,11 @@ KHook::Return<void> PlayerRunCommandPre(void* services, void* cmd) noexcept
         auto* pc = reinterpret_cast<PlayerCommand*>(cmd);
         CBaseUserCmdPB* base = pc->mutable_base();
 
-        if (recording && !prepared) motion_recorder::OnRecordCommandPre(slot, services);
+        if (recording && !prepared && !motion_recorder::OnRecordCommandPre(slot, services))
+        {
+            if (generation == motion_recorder::PawnGeneration(slot)) motion_recorder::AbortRecord(slot, "pre-command snapshot unavailable");
+            return { KHook::Action::Ignore };
+        }
 
         if (replaying)
         {
@@ -711,19 +698,21 @@ KHook::Return<void> ControllerCommandSetupPost(void* controller) noexcept
     return { KHook::Action::Ignore };
 }
 
-// Hooks controller command setup.
+void* VirtualTarget(void* object, int index)
+{
+    void** vtable = nullptr;
+    void* target = nullptr;
+    if (!GuardedRead(object, 0, vtable) || !vtable || !GuardedRead(vtable, index * static_cast<int>(sizeof(void*)), target)) return nullptr;
+    return target;
+}
+
 void EnsureControllerCommandHook(void* controller)
 {
     if (!controller || g_controllerHookTried.load(std::memory_order_acquire)) return;
     if (g_controllerHookTried.exchange(true, std::memory_order_acq_rel)) return;
-    void** vtable = nullptr;
-    void* target = nullptr;
-    if (GuardedRead(controller, 0, vtable) && vtable &&
-        GuardedRead(static_cast<const void*>(vtable), tg::g_vtIdxControllerCommandSetup * static_cast<int>(sizeof(void*)), target) &&
-        target && g_hookControllerCommandSetup.Install(target, nullptr, &ControllerCommandSetupPost))
-        return;
-    g_hookControllerCommandSetup.Remove();
-    BC_LOG_WARN("record/replay: command setup unavailable");
+    void* target = VirtualTarget(controller, tg::g_vtIdxControllerCommandSetup);
+    if (!g_hookControllerCommandSetup.Install(target, nullptr, &ControllerCommandSetupPost))
+        BC_LOG_WARN("record/replay: command setup unavailable");
 }
 
 // Tracks batch ownership; frames advance per command.
@@ -772,21 +761,9 @@ void EnsureVtableHooks(void* services)
     if (g_vtHooksTried.load(std::memory_order_acquire)) return;
     if (g_vtHooksTried.exchange(true, std::memory_order_acq_rel)) return;
     if (!services) return;
-    void** vt = nullptr;
-    if (!GuardedRead(services, 0, vt) || !vt) return;
-
-    // PlayerRunCommand (subtick record/re-inject)
-    if (!GuardedRead(static_cast<const void*>(vt), tg::g_vtIdxPlayerRunCommand * static_cast<int>(sizeof(void*)), g_addrPlayerRunCommand))
-        g_addrPlayerRunCommand = nullptr;
-    if (g_addrPlayerRunCommand && g_hookPlayerRunCommand.Install(g_addrPlayerRunCommand, &PlayerRunCommandPre, &PlayerRunCommandPost))
-    {
-        g_usercmdActive = true;
-    }
-    else if (g_addrPlayerRunCommand)
-    {
-        g_hookPlayerRunCommand.Remove();
-        g_addrPlayerRunCommand = nullptr;
-    }
+    void* target = VirtualTarget(services, tg::g_vtIdxPlayerRunCommand);
+    if (!g_hookPlayerRunCommand.Install(target, &PlayerRunCommandPre, &PlayerRunCommandPost))
+        BC_LOG_WARN("input: PlayerRunCommand unavailable");
 }
 
 } // namespace
@@ -804,41 +781,27 @@ bool Install( // NOLINT(misc-use-internal-linkage)
     char* errorOut,
     size_t errorOutLen) // NOLINT(misc-use-internal-linkage)
 {
-    g_addrProcessMovement =
+    void* movement =
         cs2_sdk::gameconfig::ResolveSig(gd, serverModule, "CCSPlayer_MovementServices::ProcessMovement", errorOut, errorOutLen);
-    if (!g_addrProcessMovement)
+    if (!movement)
     {
-        g_status = "failed: ProcessMovement sig";
+        g_installError = "failed: ProcessMovement sig";
         return false;
     }
-    if (!g_hookProcessMovement.Install(g_addrProcessMovement, &HookedProcessMovement))
+    if (!g_hookProcessMovement.Install(movement, &HookedProcessMovement))
     {
         std::snprintf(errorOut, errorOutLen, "hook ProcessMovement failed");
-        g_hookProcessMovement.Remove();
-        g_status = "failed: hook ProcessMovement";
+        g_installError = "failed: hook ProcessMovement";
         return false;
     }
 
     // A batch may contain multiple commands.
     char batchError[256] = { 0 };
-    g_addrSimulateUserCommands =
+    void* batch =
         cs2_sdk::gameconfig::ResolveSig(gd, serverModule, "CBasePlayerController::OnSimulateUserCommands", batchError, sizeof(batchError));
-    if (g_addrSimulateUserCommands &&
-        g_hookSimulateUserCommands.Install(g_addrSimulateUserCommands, &SimulateUserCommandsPre, &SimulateUserCommandsPost))
-    {
-        g_batchActive = true;
-    }
-    else
-    {
-        if (g_addrSimulateUserCommands)
-        {
-            g_hookSimulateUserCommands.Remove();
-            g_addrSimulateUserCommands = nullptr;
-        }
+    if (!g_hookSimulateUserCommands.Install(batch, &SimulateUserCommandsPre, &SimulateUserCommandsPost))
         BC_LOG_WARN("record/replay: batch hook failed (%s)", batchError[0] ? batchError : "KHook");
-    }
 
-    // Hook PlayerRunCommand from the first live services.
     char dropReleaseError[256]{};
     void* outerDrop =
         cs2_sdk::gameconfig::ResolveSig(gd, serverModule, "DropReleasePose::OuterDrop", dropReleaseError, sizeof(dropReleaseError));
@@ -847,23 +810,17 @@ bool Install( // NOLINT(misc-use-internal-linkage)
                                      : nullptr;
     if (!motion_recorder::InstallDropReleasePose(outerDrop, buildTransform))
         BC_LOG_WARN("drop replay unavailable (%s)", dropReleaseError[0] ? dropReleaseError : "hook failed");
-    g_installed = true;
-    g_status = "ok";
+    g_installError = nullptr;
     return true;
 }
 
 void Remove()
 {
-    if (!g_installed) return;
+    if (!g_hookProcessMovement.Active()) return;
     g_hookProcessMovement.Remove();
     g_hookPlayerRunCommand.Remove();
     g_hookControllerCommandSetup.Remove();
     g_hookSimulateUserCommands.Remove();
-    g_addrProcessMovement = nullptr;
-    g_addrPlayerRunCommand = nullptr;
-    g_addrSimulateUserCommands = nullptr;
-    g_batchActive = false;
-    g_usercmdActive = false;
     g_vtHooksTried.store(false, std::memory_order_release);
     g_controllerHookTried.store(false, std::memory_order_release);
     {
@@ -877,20 +834,22 @@ void Remove()
         g_controlledButtons.fill(0);
         g_usercmdWorkSlots.store(0, std::memory_order_release);
     }
-    g_installed = false;
-    g_status = "not_attempted";
+    g_installError = "not_attempted";
 }
 
-// Checks batch, command, and command-setup hooks.
-bool RecorderReady()
+HookIssues GetHookIssues()
 {
-    if (g_batchActive && g_usercmdActive && g_hookControllerCommandSetup.Active()) return true;
-    BC_LOG_WARN("record/replay unavailable: batch=%d command=%d setup=%d", g_batchActive, g_usercmdActive,
-                g_hookControllerCommandSetup.Active());
-    return false;
+    if (g_installError) return { g_installError, g_installError, g_installError };
+    const char* input = nullptr;
+    if (!g_hookPlayerRunCommand.Active()) input = g_vtHooksTried.load() ? "failed: command" : "pending: command";
+    const char* recording = input;
+    if (!g_hookSimulateUserCommands.Active()) recording = "failed: batch";
+    else if (!input && !g_hookControllerCommandSetup.Active())
+        recording = g_controllerHookTried.load() ? "failed: setup" : "pending: setup";
+    const char* replay = recording;
+    if (!recording && !bot_controller_hooks::ReplayViewReady()) replay = "failed: view";
+    return { input, recording, replay };
 }
-
-const char* Status() { return g_status.c_str(); }
 
 } // namespace input_injector
 } // namespace cs2bc

@@ -70,6 +70,7 @@ internal sealed class RecordingSessions(
         if (!_recordingFiles.TryGetValue(slot, out var recording) || recording.SteamId != steamId)
             return "No recording.";
         _recordingFiles.Remove(slot);
+        bool interrupted = !BotController.IsRecording(slot);
         BotController.StopRecord(slot);
         var clip = BotController.NativeClip.Snapshot(slot, 0);
         if (clip is null) return "Nothing recorded.";
@@ -99,7 +100,7 @@ internal sealed class RecordingSessions(
                 });
             }
         }));
-        return "Saving recording...";
+        return interrupted ? "Recording interrupted. Saving partial recording..." : "Saving recording...";
     }
 
     internal string StartReplay(int slot, string? fileName, int requesterSlot, ulong requesterSteamId)
@@ -109,6 +110,7 @@ internal sealed class RecordingSessions(
         if (!File.Exists(file)) return "No recording found. Use !record first.";
         if (_loadingSlots.ContainsKey(slot)) return "Replay is still loading on that slot.";
         if (BotController.IsReplaying(slot)) return $"Slot {slot}: replay already running.";
+        if (BotController.IsRecording(slot)) return $"Slot {slot}: recording in progress.";
         if (registerPawn(slot) is { } failure) return failure;
         ulong generation = BotController.PawnGeneration(slot);
         if (generation == 0) return "Pawn session unavailable.";
@@ -152,10 +154,14 @@ internal sealed class RecordingSessions(
 
     internal string StopReplay(int slot)
     {
-        _loadingSlots.Remove(slot);
+        if (_loadingSlots.Remove(slot, out ulong generation))
+        {
+            BotController.CancelReplayLoad(slot, generation);
+            return $"Cancelled replay load on slot {slot}.";
+        }
         return BotController.StopReplay(slot)
             ? $"Stopped replay on slot {slot}."
-            : $"Failed to stop replay on slot {slot}.";
+            : $"No replay running on slot {slot}.";
     }
 
     // Resolves a plugin-local recording path.

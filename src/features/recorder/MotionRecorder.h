@@ -181,7 +181,8 @@ bool StartRecord(int slot, RecordStart start = RecordStart::Normal, int frames =
 // Zero selects all completed frames.
 std::shared_ptr<const RecordingClip> GetClip(int slot, int frames);
 std::shared_ptr<const RecordingClip> ToBuffer(int slot, int frames);
-bool StopRecord(int slot); // stops
+bool StopRecord(int slot);
+void AbortRecord(int slot, const char* reason);
 bool IsRecording(int slot);
 // Checks for active recordings.
 bool HasAnyRecording();
@@ -230,7 +231,8 @@ bool LoadReplay(int slot,
                 int inputHistorySize = 0,
                 uint64_t pawnGeneration = 0) noexcept;
 bool StartReplay(int slot, bool loop); // play from tick 0
-bool StopReplay(int slot); // stop + clear injection
+void CancelReplayLoad(int slot, uint64_t generation);
+bool StopReplay(int slot);
 bool IsReplaying(int slot);
 // Checks for active replays.
 bool HasAnyReplay();
