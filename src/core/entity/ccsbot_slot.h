@@ -6,6 +6,17 @@
 #include <type_traits>
 
 namespace cs2bc {
+struct PlayerEntities
+{
+    void* controller;
+    void* pawn;
+    uint32_t controllerHandle;
+    uint32_t pawnHandle;
+};
+
+// Returns a diagnostic on failure, nullptr on success. Ownership is caller-specific.
+const char* ResolvePlayerEntities(int slot, int pawnOffset, PlayerEntities& out);
+
 struct PawnControllerHandles
 {
     uint32_t controllerHandle;

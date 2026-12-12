@@ -5,21 +5,15 @@
 #include <cs2_sdk/schema.h>
 #include "core/log.h"
 #include "offsets.h"
-#include "plugin.h"
 #include "dispatch.h"
 #include "playercommand.h"
 
 #include <engine2/ivengineserver2.h>
 #include <engine2/gameshareddefs.h>
-#include <engine2/isource2server.h>
-#include <game/entitynetworkable.h>
-#include <entityhandle.h>
+#include <cs2_sdk/slot_mask.h>
 
 #include <array>
 #include <atomic>
-#include <bit>
-#include <cstdio>
-#include <cstring>
 #include <limits>
 #include <mutex>
 
@@ -39,7 +33,7 @@ struct Binding
 std::array<Binding, kMaxSlots> g_bindings{};
 std::array<std::mutex, kMaxSlots> g_bindingMutexes;
 std::atomic<uint64_t> g_registeredSlots{ 0 };
-ISource2Server* g_server = nullptr;
+static_assert(kMaxSlots <= cs2_sdk::SlotMask::kCapacity);
 int g_controllerPawn = -1;
 int g_lifeState = -1;
 int g_controllerTickBase = -1;
@@ -54,29 +48,17 @@ Binding CurrentBinding(int slot, const char** failure = nullptr)
         if (failure) *failure = reason;
         return Binding{};
     };
-    if (!ValidSlot(slot) || !g_server) return fail("binding unavailable");
-    Entity2Networkable_t controller{};
-    if (!g_server->GetEntity2Networkable(CEntityIndex(slot + 1), &controller) || !controller.m_pEntity || !controller.m_pEntityInstance)
-        return fail("controller missing");
-    uint32_t pawnHandle = 0;
-    if (!GuardedRead(controller.m_pEntityInstance, g_controllerPawn, pawnHandle) || pawnHandle == 0 || pawnHandle == 0xFFFFFFFFU)
-        return fail("player pawn missing");
-    Entity2Networkable_t pawn{};
-    if (!g_server->GetEntity2Networkable(CEntityIndex(CEntityHandle(pawnHandle).GetEntryIndex()), &pawn) || !pawn.m_pEntity ||
-        !pawn.m_pEntityInstance)
-        return fail("pawn entity missing");
-    if (pawn.m_pEntity->GetRefEHandle().ToInt() != pawnHandle) return fail("pawn handle mismatch");
-    if (!pawn.m_pszCPPClassname || std::strcmp(pawn.m_pszCPPClassname, "CCSPlayerPawn") != 0) return fail("pawn class mismatch");
-    const uint32_t controllerHandle = controller.m_pEntity->GetRefEHandle().ToInt();
-    const auto handles = ReadPawnControllerHandles(pawn.m_pEntityInstance);
+    PlayerEntities player;
+    if (const auto* reason = ResolvePlayerEntities(slot, g_controllerPawn, player)) return fail(reason);
+    const auto handles = ReadPawnControllerHandles(player.pawn);
     const uint32_t owner = handles.controllerSlot >= 0 ? handles.controllerHandle : handles.originalControllerHandle;
-    if (handles.ownerSlot != slot || owner != controllerHandle) return fail("pawn owner mismatch");
+    if (handles.ownerSlot != slot || owner != player.controllerHandle) return fail("pawn owner mismatch");
     void* services = nullptr;
     void* fieldPawn = nullptr;
-    if (!GuardedRead(pawn.m_pEntityInstance, tg::g_pawnMovementServices, services) || !services ||
-        !GuardedRead(services, tg::g_servicesPawn, fieldPawn) || fieldPawn != pawn.m_pEntityInstance)
+    if (!GuardedRead(player.pawn, tg::g_pawnMovementServices, services) || !services ||
+        !GuardedRead(services, tg::g_servicesPawn, fieldPawn) || fieldPawn != player.pawn)
         return fail("movement services mismatch");
-    return { pawn.m_pEntityInstance, services, pawnHandle, controllerHandle, controller.m_pEntityInstance };
+    return { player.pawn, services, player.pawnHandle, player.controllerHandle, player.controller };
 }
 
 // Invalidates changed Pawn registrations.
@@ -163,12 +145,6 @@ namespace pawn_binding {
 // Caches controller and Pawn offsets.
 bool Init(char* error, std::size_t maxlen)
 {
-    g_server = static_cast<ISource2Server*>(g_SMAPI->GetServerFactory()(INTERFACEVERSION_SERVERGAMEDLL, nullptr));
-    if (!g_server)
-    {
-        if (error && maxlen) std::snprintf(error, maxlen, "Server interface unavailable: %s", INTERFACEVERSION_SERVERGAMEDLL);
-        return false;
-    }
     const cs2_sdk::schema::FieldBinding fields[] = {
         { &g_controllerPawn, "CCSPlayerController", "m_hPlayerPawn" },
         { &g_lifeState, "CBaseEntity", "m_lifeState" },
@@ -222,12 +198,8 @@ bool CommandSimulationTick(int slot, void* services, const PlayerCommand& comman
 // Checks registered Pawn sessions.
 void Refresh()
 {
-    uint64_t slots = g_registeredSlots.load(std::memory_order_acquire);
-    while (slots)
-    {
-        RegisteredBinding(std::countr_zero(slots));
-        slots &= slots - 1;
-    }
+    for (int slot : cs2_sdk::SlotMask{ g_registeredSlots.load(std::memory_order_acquire) })
+        RegisteredBinding(slot);
 }
 
 // Ends sessions on map change or provider unload.
@@ -242,7 +214,6 @@ void ClearAll()
 {
     for (int slot = 0; slot < kMaxSlots; ++slot)
         ClearReplayPawn(slot);
-    g_server = nullptr;
     g_controllerPawn = -1;
     g_lifeState = -1;
     g_controllerTickBase = -1;

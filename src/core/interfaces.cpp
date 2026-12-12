@@ -15,9 +15,8 @@
 ISchemaSystem* g_schemaSystem = nullptr;
 
 namespace cs2bc::interfaces {
-namespace {
-void* g_serverInterface = nullptr;
-}
+ISource2Server* g_server = nullptr;
+
 // Acquires engine interfaces.
 bool Init(SourceMM::ISmmAPI* ismm, char* error, size_t maxlen)
 {
@@ -36,9 +35,15 @@ bool Init(SourceMM::ISmmAPI* ismm, char* error, size_t maxlen)
         return false;
     }
 
-    // Server command interface.
-    g_serverInterface = ismm->GetServerFactory()(INTERFACEVERSION_SERVERGAMECLIENTS, nullptr);
-    if (!g_serverInterface)
+    g_server = static_cast<ISource2Server*>(ismm->GetServerFactory()(INTERFACEVERSION_SERVERGAMEDLL, nullptr));
+    if (!g_server)
+    {
+        std::snprintf(error, maxlen, "Server interface unavailable: %s", INTERFACEVERSION_SERVERGAMEDLL);
+        return false;
+    }
+
+    dispatch::g_gameClients = static_cast<ISource2GameClients*>(ismm->GetServerFactory()(INTERFACEVERSION_SERVERGAMECLIENTS, nullptr));
+    if (!dispatch::g_gameClients)
     {
         std::snprintf(error, maxlen, "ISource2GameClients unavailable (%s)", INTERFACEVERSION_SERVERGAMECLIENTS);
         return false;
@@ -48,9 +53,6 @@ bool Init(SourceMM::ISmmAPI* ismm, char* error, size_t maxlen)
 
     // Console output interface.
     cs2bc::commands::g_engine = cs2bc::dispatch::g_engine;
-
-    // Bot buy command executor.
-    cs2bc::dispatch::g_gameClients = static_cast<ISource2GameClients*>(g_serverInterface);
 
     // Voice message interface.
     auto* networkMessages = static_cast<INetworkMessages*>(ismm->GetEngineFactory()(NETWORKMESSAGES_INTERFACE_VERSION, nullptr));
@@ -73,7 +75,7 @@ void Reset()
     cs2bc::dispatch::g_gameClients = nullptr;
     cs2bc::voice_sender::SetInterfaces(nullptr, nullptr);
     cs2bc::commands::g_engine = nullptr;
-    g_serverInterface = nullptr;
+    g_server = nullptr;
     g_schemaSystem = nullptr;
 }
 } // namespace cs2bc::interfaces

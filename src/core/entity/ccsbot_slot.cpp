@@ -1,7 +1,8 @@
 #include "ccsbot_slot.h"
+#include "core/interfaces.h"
+#include <cs2_sdk/entity.h>
 #include <cs2_sdk/memory.h>
 #include "offsets.h"
-#include <entityhandle.h>
 
 #include <cstdint>
 #include <cstring>
@@ -10,21 +11,9 @@ namespace tg = cs2bc::offsets;
 
 namespace cs2bc {
 
+namespace entity = cs2_sdk::entity;
+
 namespace {
-// Player handles must be nonzero.
-int EntIndexFromHandle(uint32_t h)
-{
-    if (h == 0U || h == 0xFFFFFFFFU) return -1;
-    return CEntityHandle(h).GetEntryIndex();
-}
-
-// Only controller indices 1..64 map to player slots.
-int SlotFromEntityIndex(int idx)
-{
-    if (idx < 1 || idx > 64) return -1;
-    return idx - 1;
-}
-
 // Rejects low addresses and overflow.
 uintptr_t FieldAddress(const void* base, int offset, size_t size)
 {
@@ -74,6 +63,29 @@ bool TryWriteMemoryGuarded(void* base, int offset, const void* value, size_t siz
     return address && value && cs2_sdk::memory::WriteBytes(reinterpret_cast<void*>(address), value, size);
 }
 
+const char* ResolvePlayerEntities(int slot, int pawnOffset, PlayerEntities& out)
+{
+    auto* server = interfaces::g_server;
+    Entity2Networkable_t controller{};
+    const auto controllerHandle = entity::ResolveController(server, slot, controller);
+    if (!controllerHandle || !controller.m_pEntityInstance || !controller.m_pszCPPClassname ||
+        std::strcmp(controller.m_pszCPPClassname, "CCSPlayerController") != 0)
+        return "controller missing";
+
+    uint32_t handle = 0;
+    if (!GuardedRead(controller.m_pEntityInstance, pawnOffset, handle) || handle == 0xFFFFFFFEU) return "player pawn missing";
+    const int index = entity::EntityIndex(handle);
+    if (index <= 0) return "player pawn missing";
+
+    Entity2Networkable_t pawn{};
+    if (!server->GetEntity2Networkable(CEntityIndex(index), &pawn) || !pawn.m_pEntity || !pawn.m_pEntityInstance)
+        return "pawn entity missing";
+    if (pawn.m_pEntity->GetRefEHandle().ToInt() != handle) return "pawn handle mismatch";
+    if (!pawn.m_pszCPPClassname || std::strcmp(pawn.m_pszCPPClassname, "CCSPlayerPawn") != 0) return "pawn class mismatch";
+    out = { controller.m_pEntityInstance, pawn.m_pEntityInstance, controllerHandle, handle };
+    return nullptr;
+}
+
 PawnControllerHandles ReadPawnControllerHandles(void* pawn)
 {
     PawnControllerHandles out{};
@@ -87,10 +99,10 @@ PawnControllerHandles ReadPawnControllerHandles(void* pawn)
     if (!GuardedRead(pawn, tg::g_pawnController, out.controllerHandle) ||
         !GuardedRead(pawn, tg::g_pawnOriginalController, out.originalControllerHandle))
         return out;
-    out.controllerIndex = EntIndexFromHandle(out.controllerHandle);
-    out.originalControllerIndex = EntIndexFromHandle(out.originalControllerHandle);
-    out.controllerSlot = SlotFromEntityIndex(out.controllerIndex);
-    out.ownerSlot = out.controllerSlot >= 0 ? out.controllerSlot : SlotFromEntityIndex(out.originalControllerIndex);
+    out.controllerIndex = entity::EntityIndex(out.controllerHandle);
+    out.originalControllerIndex = entity::EntityIndex(out.originalControllerHandle);
+    out.controllerSlot = entity::ControllerSlotFromIndex(out.controllerIndex);
+    out.ownerSlot = out.controllerSlot >= 0 ? out.controllerSlot : entity::ControllerSlotFromIndex(out.originalControllerIndex);
     return out;
 }
 
@@ -111,7 +123,7 @@ SlotResolution ResolveSlot(void* bot)
     uint32_t handle = 0;
     if (!GuardedRead(identity, tg::g_entIdentityEHandle, handle)) return out;
     out.pawnHandle = handle;
-    out.pawnEntIndex = EntIndexFromHandle(handle);
+    out.pawnEntIndex = entity::EntityIndex(handle);
     if (out.pawnEntIndex <= 0) return out;
 
     out.slot = ReadPawnControllerHandles(pawn).ownerSlot;
@@ -148,6 +160,6 @@ int ControllerToSlot(void* controller)
     if (!identity) return -1;
     uint32_t h = 0;
     if (!GuardedRead(identity, tg::g_entIdentityEHandle, h)) return -1;
-    return SlotFromEntityIndex(EntIndexFromHandle(h));
+    return entity::ControllerSlot(h);
 }
 } // namespace cs2bc
