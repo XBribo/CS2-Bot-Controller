@@ -5,18 +5,14 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
-#include <mutex>
 
 #include <icvar.h>
 #include <convar.h>
 #include <interfaces/interfaces.h>
 
-#include <nlohmann/json.hpp> // NOLINT(misc-include-cleaner)
-
 #include "ISmmPluginExt.h"
 #include <IPluginManager.h>
 #include "core/interfaces.h"
-#include "core/gamedata.h"
 #include "WeaponLocker.h"
 #include "BotController.h"
 #include "BuyController.h"
@@ -26,7 +22,8 @@
 #include "MotionRecorder.h"
 #include "WeaponLockerState.h"
 #include "BotControllerState.h"
-#include <cs2_sdk/memory_module.h>
+#include <cs2_sdk/gameconfig.h>
+#include <cs2_sdk/hooks.h>
 #include <cs2_sdk/schema.h>
 #include "offsets.h"
 #include "dispatch.h"
@@ -41,23 +38,8 @@ PLUGIN_EXPOSE(cs2bc::BotControllerPlugin, cs2bc::g_plugin);
 namespace cs2bc {
 
 namespace {
-using DisconnectHookBase =
-    KHook::Virtual<ISource2GameClients, void, CPlayerSlot, ENetworkDisconnectionReason, const char*, uint64, const char*>;
-
-class DisconnectHook : public DisconnectHookBase
-{
-  public:
-    using DisconnectHookBase::DisconnectHookBase;
-
-    bool AddChecked(ISource2GameClients* clients)
-    {
-        if (!clients || !KHook::__exported__khook || this->_vtbl_index < 0) return false;
-        void** address = *reinterpret_cast<void***>(clients) + this->_vtbl_index;
-        Add(clients);
-        std::lock_guard guard(this->_hooks_stored);
-        return this->_addr_hook_ids.contains(address);
-    }
-};
+using DisconnectHook =
+    cs2_sdk::hooks::CheckedVirtual<ISource2GameClients, void, CPlayerSlot, ENetworkDisconnectionReason, const char*, uint64, const char*>;
 
 std::unique_ptr<DisconnectHook> g_disconnectHook;
 
@@ -93,16 +75,16 @@ bool BotControllerPlugin::Load(PluginId id, ISmmAPI* ismm, char* error, size_t m
         }
         if (!cs2bc::offsets::LoadFromSchema(schemaError, sizeof(schemaError)))
         {
-            cs2_sdk::schema::Reset();
             std::snprintf(error, maxlen, "Schema offsets failed: %s", schemaError);
             return false;
         }
         ConVar_Register(FCVAR_RELEASE | FCVAR_GAMEDLL);
         m_convarsRegistered = true;
 
-        nlohmann::json gd;
-        cs2_sdk::modules::ModuleInfo serverModule;
-        if (!gamedata::Load(gd, serverModule, error, maxlen)) return false;
+        const auto gamedata = cs2_sdk::gameconfig::LoadServerGamedata(error, maxlen);
+        if (!gamedata || !offsets::LoadFromGamedata(gamedata->data, error, maxlen)) return false;
+        const auto& gd = gamedata->data;
+        const auto& serverModule = gamedata->serverCode;
 
         if (!input_injector::pawn_binding::Init(error, maxlen)) return false;
         if (!cs2bc::weapon_locker_hooks::Install(gd, serverModule, error, maxlen)) return false;
