@@ -11,7 +11,9 @@
 
 #include "InputInjector.h"
 #include "BotController.h"
+#include "BotControllerState.h"
 #include "CommandHistory.h"
+#include "dispatch.h"
 #include "PawnBinding.h"
 #include "ccsbot_slot.h"
 #include <cs2_sdk/memory_module.h>
@@ -96,6 +98,12 @@ struct UsercmdMovement
     float leftMove;
 };
 
+struct UsercmdView
+{
+    int64_t id;
+    view_control::Target target;
+};
+
 struct UsercmdSuppression
 {
     int64_t id;
@@ -113,12 +121,10 @@ struct UsercmdControlState
 std::array<std::vector<UsercmdInjection>, kMaxSlots> g_usercmdInjections{};
 std::array<std::vector<UsercmdSuppression>, kMaxSlots> g_usercmdSuppressions{};
 std::array<std::vector<UsercmdMovement>, kMaxSlots> g_usercmdMovements{};
+std::array<std::vector<UsercmdView>, kMaxSlots> g_usercmdViews{};
 std::array<uint64_t, kMaxSlots> g_controlledButtons{};
 std::mutex g_usercmdInjectionMutex;
 std::atomic<uint64_t> g_usercmdWorkSlots{ 0 };
-int64_t g_nextUsercmdInjectionId = 1;
-int64_t g_nextUsercmdSuppressionId = 1;
-int64_t g_nextUsercmdMovementId = 1;
 
 bool IsThrowableUtilityDef(int def) { return def >= 43 && def <= 48; }
 
@@ -126,7 +132,7 @@ bool IsThrowableUtilityDef(int def) { return def >= 43 && def <= 48; }
 bool ValidSlotIndex(int slot) { return slot >= 0 && slot < kMaxSlots; }
 
 // Updates the active-input mask under lock.
-void RefreshUsercmdWorkSlot(int slot)
+void RefreshButtonWorkSlot(int slot)
 {
     const uint64_t bit = uint64_t{ 1 } << slot;
     if (!g_usercmdInjections[slot].empty() || !g_usercmdSuppressions[slot].empty() || !g_usercmdMovements[slot].empty() ||
@@ -136,11 +142,10 @@ void RefreshUsercmdWorkSlot(int slot)
         g_usercmdWorkSlots.fetch_and(~bit, std::memory_order_release);
 }
 
-float NormalizeDeg(float a)
+void RefreshUsercmdWorkSlot(int slot)
 {
-    a = std::fmod(a + 180.0F, 360.0F);
-    if (a < 0.0F) a += 360.0F;
-    return a - 180.0F;
+    RefreshButtonWorkSlot(slot);
+    bot_controller_state::SetView(slot, !g_usercmdViews[slot].empty());
 }
 
 // Monotonic milliseconds for input expiry.
@@ -150,15 +155,31 @@ int64_t MonotonicMilliseconds()
 }
 
 // Binding may clear controls. Recheck replay after taking the queue lock.
-int64_t QueueControl(int slot, auto enqueue)
+int64_t QueueControl(int slot, auto enqueue, bool botOnly = false)
 {
-    if (!g_hookPlayerRunCommand.Active() || motion_recorder::IsReplaying(slot) || !pawn_binding::BindCurrentPawn(slot)) return -1;
+    if (!g_hookPlayerRunCommand.Active() || motion_recorder::IsReplaying(slot) || !pawn_binding::BindCurrentPawn(slot, botOnly)) return -1;
 
     std::scoped_lock lock(g_usercmdInjectionMutex);
     if (motion_recorder::IsReplaying(slot)) return -1;
     const auto id = enqueue();
     RefreshUsercmdWorkSlot(slot);
     return id;
+}
+
+template <typename Control> bool UpdateControl(int slot, Control value, std::array<std::vector<Control>, kMaxSlots>& queues)
+{
+    if (!ValidSlotIndex(slot) || value.id <= 0 || !pawn_binding::ServicesForSlot(slot)) return false;
+    std::scoped_lock lock(g_usercmdInjectionMutex);
+    auto& queue = queues[slot];
+    const auto it = std::ranges::find(queue, value.id, &Control::id);
+    if (it == queue.end()) return false;
+    *it = value;
+    return true;
+}
+
+bool CanControlView(view_control::Target target)
+{
+    return target.Valid() && bot_controller_hooks::ViewReady() && (!target.world || tg::HasViewOffset());
 }
 
 template <typename Control> bool CancelControl(int slot, int64_t id, std::array<std::vector<Control>, kMaxSlots>& queues)
@@ -179,7 +200,7 @@ int64_t InjectUsercmd(int slot, uint64_t buttonMask, int durationMs)
 {
     if (!buttonMask || durationMs < 0) return -1;
     return QueueControl(slot, [&] {
-        const auto id = g_nextUsercmdInjectionId++;
+        const auto id = dispatch::NextControlToken();
         g_usercmdInjections[slot].push_back({ .id = id,
                                               .buttonMask = buttonMask,
                                               .expiresAtMs = 0,
@@ -194,7 +215,7 @@ int64_t StartUsercmdMovement(int slot, float forwardMove, float leftMove)
 {
     if (!std::isfinite(forwardMove) || !std::isfinite(leftMove)) return -1;
     return QueueControl(slot, [&] {
-        const auto id = g_nextUsercmdMovementId++;
+        const auto id = dispatch::NextControlToken();
         g_usercmdMovements[slot].push_back(
             { .id = id, .forwardMove = std::clamp(forwardMove, -1.0F, 1.0F), .leftMove = std::clamp(leftMove, -1.0F, 1.0F) });
         return id;
@@ -204,22 +225,29 @@ int64_t StartUsercmdMovement(int slot, float forwardMove, float leftMove)
 // Updates a movement token.
 bool UpdateUsercmdMovement(int slot, int64_t movementId, float forwardMove, float leftMove)
 {
-    if (!ValidSlotIndex(slot) || movementId <= 0 || !std::isfinite(forwardMove) || !std::isfinite(leftMove)) return false;
-    if (!pawn_binding::ServicesForSlot(slot)) return false;
-
-    std::scoped_lock lock(g_usercmdInjectionMutex);
-    for (UsercmdMovement& movement : g_usercmdMovements[slot])
-    {
-        if (movement.id != movementId) continue;
-        movement.forwardMove = std::clamp(forwardMove, -1.0F, 1.0F);
-        movement.leftMove = std::clamp(leftMove, -1.0F, 1.0F);
-        return true;
-    }
-    return false;
+    if (!std::isfinite(forwardMove) || !std::isfinite(leftMove)) return false;
+    return UpdateControl(slot, { movementId, std::clamp(forwardMove, -1.0F, 1.0F), std::clamp(leftMove, -1.0F, 1.0F) }, g_usercmdMovements);
 }
 
 // Cancels a movement token.
 bool CancelUsercmdMovement(int slot, int64_t movementId) { return CancelControl(slot, movementId, g_usercmdMovements); }
+
+int64_t StartViewControl(int slot, view_control::Target target)
+{
+    if (!CanControlView(target)) return -1;
+    return QueueControl(slot, [&] {
+        const auto id = dispatch::NextControlToken();
+        g_usercmdViews[slot].push_back({ id, target });
+        return id;
+    }, true);
+}
+
+bool UpdateViewControl(int slot, int64_t id, view_control::Target target)
+{
+    return CanControlView(target) && UpdateControl(slot, { id, target }, g_usercmdViews);
+}
+
+bool StopViewControl(int slot, int64_t id) { return CancelControl(slot, id, g_usercmdViews); }
 
 // Cancels a button-injection token.
 bool CancelUsercmdInjection(int slot, int64_t injectionId)
@@ -235,7 +263,7 @@ bool CancelUsercmdInjection(int slot, int64_t injectionId)
         if (it->phase == UsercmdInjectionPhase::PendingPress) injections.erase(it);
         else
             it->phase = UsercmdInjectionPhase::PendingRelease;
-        RefreshUsercmdWorkSlot(slot);
+        RefreshButtonWorkSlot(slot);
         return true;
     }
     return false;
@@ -257,7 +285,7 @@ int64_t StartUsercmdSuppression(int slot, uint64_t buttonMask)
 {
     if (!buttonMask) return -1;
     return QueueControl(slot, [&] {
-        const auto id = g_nextUsercmdSuppressionId++;
+        const auto id = dispatch::NextControlToken();
         g_usercmdSuppressions[slot].push_back({ .id = id, .buttonMask = buttonMask, .expiresAtMs = 0, .persistent = true });
         return id;
     });
@@ -275,12 +303,54 @@ void ClearUsercmdInjections(int slot)
     g_usercmdInjections[slot].clear();
     g_usercmdSuppressions[slot].clear();
     g_usercmdMovements[slot].clear();
+    g_usercmdViews[slot].clear();
     g_controlledButtons[slot] = 0;
     RefreshUsercmdWorkSlot(slot);
 }
 
-// Checks pending input controls.
 namespace {
+
+// Keep the simulated command and its history on the same view.
+void ApplyViewControl(int slot, void* pawn, PlayerCommand& pc, CBaseUserCmdPB& base)
+{
+    view_control::Target target;
+    {
+        std::scoped_lock lock(g_usercmdInjectionMutex);
+        if (g_usercmdViews[slot].empty()) return;
+        target = g_usercmdViews[slot].back().target;
+    }
+
+    view_control::Angles angles;
+    if (target.world)
+    {
+        float eye[3];
+        if (!SafeRead(ResolveSceneNode(pawn), tg::g_nodeAbsOrigin, eye)) return;
+        for (int i = 0; i < 3; ++i)
+        {
+            float offset;
+            if (!SafeRead(pawn, tg::g_viewOffset[i], offset)) return;
+            eye[i] += offset;
+        }
+        if (!view_control::LookAt(target, eye, base.viewangles().y(), angles)) return;
+    }
+    else
+        angles = view_control::Fixed(target.x, target.y);
+
+    auto* view = base.mutable_viewangles();
+    view->set_x(angles.pitch);
+    view->set_y(angles.yaw);
+    view->set_z(0.0F);
+    for (auto& entry : *pc.mutable_input_history())
+        entry.mutable_view_angles()->CopyFrom(*view);
+    for (auto& step : *base.mutable_subtick_moves())
+    {
+        step.clear_pitch_delta();
+        step.clear_yaw_delta();
+    }
+    base.clear_mousedx();
+    base.clear_mousedy();
+    bot_controller_hooks::ApplyEyeAngles(pawn, angles.pitch, angles.yaw);
+}
 
 // Composes command input under one state lock.
 void ApplyUsercmdControls(int slot, PlayerCommand& pc, CBaseUserCmdPB& base, uint64_t previousHeld)
@@ -347,7 +417,7 @@ void ApplyUsercmdControls(int slot, PlayerCommand& pc, CBaseUserCmdPB& base, uin
         states[1] = (states[1] & ~forced.mask) | ((previousHeld ^ forced.held) & forced.mask);
         states[2] &= ~forced.mask;
         previousMask = forced.mask;
-        RefreshUsercmdWorkSlot(slot);
+        RefreshButtonWorkSlot(slot);
     }
 
     CInButtonStatePB* buttons = base.mutable_buttons_pb();
@@ -555,7 +625,7 @@ bool ApplyReplayUserCommand(int slot, void* services, PlayerCommand* pc, CBaseUs
 
         CMsgQAngle* view = base->mutable_viewangles();
         view->set_x(frame.commandView.pitch);
-        view->set_y(NormalizeDeg(frame.commandView.yaw));
+        view->set_y(view_control::NormalizeYaw(frame.commandView.yaw));
         view->set_z((frame.commandFields & motion_recorder::kCommandFieldViewAngles) != 0 ? frame.commandView.roll : 0.0F);
 
         if ((frame.commandFields & motion_recorder::kCommandFieldForwardMove) != 0) base->set_forwardmove(frame.forwardMove);
@@ -613,20 +683,24 @@ KHook::Return<void> PlayerRunCommandPre(void* services, void* cmd) noexcept
 {
     const size_t index = g_commandFrames.size();
     g_commandFrames.push_back({});
-    const auto work = motion_recorder::ActiveSessionSlots() | g_usercmdWorkSlots.load(std::memory_order_acquire);
+    const auto views = bot_controller_state::ViewSlots();
+    const auto inputs = g_usercmdWorkSlots.load(std::memory_order_acquire);
+    const auto work = motion_recorder::ActiveSessionSlots() | inputs | views;
     if (!work || !cmd) return { KHook::Action::Ignore };
     const int slot = pawn_binding::ServicesToSlot(services);
-    if (!ValidSlotIndex(slot) || !(work & (uint64_t{ 1 } << slot)) || FindCommandFrame(slot) || !ResolveReplayPawn(slot, services))
-        return { KHook::Action::Ignore };
+    if (!ValidSlotIndex(slot) || !(work & (uint64_t{ 1 } << slot)) || FindCommandFrame(slot)) return { KHook::Action::Ignore };
+    void* pawn = ResolveReplayPawn(slot, services);
+    if (!pawn) return { KHook::Action::Ignore };
     const uint64_t generation = motion_recorder::PawnGeneration(slot);
     auto* batch = FindCommandBatch(slot);
     if (batch && (batch->services != services || batch->generation != generation || batch->preparing)) return { KHook::Action::Ignore };
     const uint64_t prepared = batch ? std::exchange(batch->preparedGeneration, 0) : 0;
     const bool recording = batch && (!prepared || prepared == generation) && motion_recorder::IsRecording(slot);
     const bool replaying = batch && motion_recorder::IsReplaying(slot);
-    const bool controls = !replaying && (g_usercmdWorkSlots.load(std::memory_order_acquire) & (uint64_t{ 1 } << slot)) != 0;
+    const bool controls = (inputs & (uint64_t{ 1 } << slot)) != 0;
+    const bool viewing = (views & (uint64_t{ 1 } << slot)) != 0;
 
-    if (recording || replaying || controls)
+    if (recording || replaying || controls || viewing)
     {
         g_commandFrames[index] = { slot, services, generation, recording, false };
         // Compiler computes the multiple-inheritance adjust here.
@@ -635,8 +709,9 @@ KHook::Return<void> PlayerRunCommandPre(void* services, void* cmd) noexcept
 
         if (recording && !prepared && !motion_recorder::OnRecordCommandPre(slot, services))
         {
-            if (generation == motion_recorder::PawnGeneration(slot)) motion_recorder::AbortRecord(slot, "pre-command snapshot unavailable");
-            return { KHook::Action::Ignore };
+            if (generation != motion_recorder::PawnGeneration(slot)) return { KHook::Action::Ignore };
+            motion_recorder::AbortRecord(slot, "pre-command snapshot unavailable");
+            g_commandFrames[index].recording = false;
         }
 
         if (replaying)
@@ -646,6 +721,11 @@ KHook::Return<void> PlayerRunCommandPre(void* services, void* cmd) noexcept
         }
         else
         {
+            if (viewing)
+            {
+                ApplyViewControl(slot, pawn, *pc, *base);
+                if (generation != motion_recorder::PawnGeneration(slot)) return { KHook::Action::Ignore };
+            }
             if (controls)
             {
                 uint64_t previousHeld = 0;
@@ -657,7 +737,7 @@ KHook::Return<void> PlayerRunCommandPre(void* services, void* cmd) noexcept
                 }
                 ApplyUsercmdControls(slot, *pc, *base, previousHeld);
             }
-            if (recording) CaptureUserCommand(slot, services, *pc, *base);
+            if (g_commandFrames[index].recording) CaptureUserCommand(slot, services, *pc, *base);
         }
     }
 
@@ -734,7 +814,7 @@ KHook::Return<void> SimulateUserCommandsPre(void* controller) noexcept
     }
 
     // Inactive and nested batches still shadow any outer batch for this slot.
-    const auto work = sessions | g_usercmdWorkSlots.load(std::memory_order_acquire);
+    const auto work = sessions | g_usercmdWorkSlots.load(std::memory_order_acquire) | bot_controller_state::ViewSlots();
     if (!(work & (uint64_t{ 1 } << slot)) || FindCommandBatch(slot))
     {
         g_commandBatches.push_back({ slot, nullptr });
@@ -823,17 +903,8 @@ void Remove()
     g_hookSimulateUserCommands.Remove();
     g_vtHooksTried.store(false, std::memory_order_release);
     g_controllerHookTried.store(false, std::memory_order_release);
-    {
-        std::scoped_lock lock(g_usercmdInjectionMutex);
-        for (auto& injections : g_usercmdInjections)
-            injections.clear();
-        for (auto& suppressions : g_usercmdSuppressions)
-            suppressions.clear();
-        for (auto& movements : g_usercmdMovements)
-            movements.clear();
-        g_controlledButtons.fill(0);
-        g_usercmdWorkSlots.store(0, std::memory_order_release);
-    }
+    for (int slot = 0; slot < kMaxSlots; ++slot)
+        ClearUsercmdInjections(slot);
     g_installError = "not_attempted";
 }
 
@@ -847,7 +918,7 @@ HookIssues GetHookIssues()
     else if (!input && !g_hookControllerCommandSetup.Active())
         recording = g_controllerHookTried.load() ? "failed: setup" : "pending: setup";
     const char* replay = recording;
-    if (!recording && !bot_controller_hooks::ReplayViewReady()) replay = "failed: view";
+    if (!recording && !bot_controller_hooks::ViewReady()) replay = "failed: view";
     return { input, recording, replay };
 }
 

@@ -21,15 +21,7 @@ void* ResolveProfile(int slot, bool requireOwned = false)
     PlayerEntities player;
     if (ResolvePlayerEntities(slot, controllerPawn, player)) return nullptr;
 
-    const auto handles = ReadPawnControllerHandles(player.pawn);
-    if (handles.controllerHandle != player.controllerHandle ||
-        (handles.originalControllerIndex > 0 && handles.originalControllerHandle != player.controllerHandle))
-        return nullptr;
-
-    void* bot = nullptr;
-    void* botPawn = nullptr;
-    const int pawnBot = cs2_sdk::schema::GetFieldOffset("CCSPlayerPawn", "m_pBot");
-    if (!GuardedRead(player.pawn, pawnBot, bot) || !GuardedRead(bot, tg::g_botPawn, botPawn) || botPawn != player.pawn) return nullptr;
+    void* bot = ResolvePawnBot(player.pawn, player.controllerHandle);
 
     void* prof = nullptr;
     if (!GuardedRead(bot, tg::g_botProfile, prof) || !prof) return nullptr;

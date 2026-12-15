@@ -15,7 +15,7 @@ void* CurrentWeaponServices(int slot);
 // Reads registered weapon services.
 void* RegisteredWeaponServices(int slot);
 // Binds the current pawn for a new input request.
-bool BindCurrentPawn(int slot);
+bool BindCurrentPawn(int slot, bool botOnly = false);
 // Invalidates changed or disconnected pawns.
 void Refresh();
 // Ends Pawn sessions and retains recordings.

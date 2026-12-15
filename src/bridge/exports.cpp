@@ -23,6 +23,14 @@
 
 extern "C" BC_EXPORT int BotController_IsLoaded() { return cs2bc::g_plugin.IsLoaded() ? 1 : 0; }
 
+extern "C" BC_EXPORT int64_t BotController_AcquireLock(int slot, int kind, int arg)
+{
+    const auto token = cs2bc::dispatch::NextControlToken();
+    return cs2bc::dispatch::Lock(slot, static_cast<cs2bc::LockKind>(kind), arg, token) == 0 ? token : -1;
+}
+
+extern "C" BC_EXPORT int BotController_ReleaseLock(int slot, int64_t token) { return cs2bc::dispatch::ReleaseLock(slot, token) ? 0 : -1; }
+
 extern "C" BC_EXPORT int BotController_Lock(int slot, int kind, int arg)
 {
     return cs2bc::dispatch::Lock(slot, static_cast<cs2bc::LockKind>(kind), arg);
@@ -62,6 +70,21 @@ extern "C" BC_EXPORT int BotController_UpdateUsercmdMovement(int slot, int64_t m
 extern "C" BC_EXPORT int BotController_CancelUsercmdMovement(int slot, int64_t movementId)
 {
     return cs2bc::input_injector::CancelUsercmdMovement(slot, movementId) ? 0 : -1;
+}
+
+extern "C" BC_EXPORT int64_t BotController_StartViewControl(int slot, int world, float x, float y, float z)
+{
+    return cs2bc::input_injector::StartViewControl(slot, { world != 0, x, y, z });
+}
+
+extern "C" BC_EXPORT int BotController_UpdateViewControl(int slot, int64_t token, int world, float x, float y, float z)
+{
+    return cs2bc::input_injector::UpdateViewControl(slot, token, { world != 0, x, y, z }) ? 0 : -1;
+}
+
+extern "C" BC_EXPORT int BotController_StopViewControl(int slot, int64_t token)
+{
+    return cs2bc::input_injector::StopViewControl(slot, token) ? 0 : -1;
 }
 
 // Cancels a button-injection token.
@@ -163,12 +186,36 @@ std::vector<std::string> SplitAliases(const char* csv)
 
 } // namespace
 
+// A nonzero pawn selects a one-round plan.
+extern "C" BC_EXPORT int64_t BotController_AcquireBuyPlan(int slot, const char* aliases, uint32_t pawn) noexcept
+{
+    if (slot < 0 || slot >= cs2bc::buy_controller_state::kMaxSlots || !aliases) return -1;
+    try
+    {
+        const auto items = SplitAliases(aliases);
+        if (*aliases && items.empty()) return -1;
+        const auto token = cs2bc::dispatch::NextControlToken();
+        const bool accepted = pawn ? cs2bc::buy_controller_hooks::ReserveOnce(slot, pawn, items, token)
+                                   : cs2bc::buy_controller_state::Set(slot, items, items.empty(), token);
+        return accepted ? token : -1;
+    }
+    catch (...)
+    {
+        return -1;
+    }
+}
+
+extern "C" BC_EXPORT int BotController_ReleaseBuyPlan(int slot, int64_t token)
+{
+    if (slot < 0 || slot >= cs2bc::buy_controller_state::kMaxSlots || token <= 0) return -2;
+    return cs2bc::buy_controller_state::Clear(slot, token) ? 0 : -1;
+}
+
 // Sets buy aliases separated by spaces or commas; 0 on success.
 extern "C" BC_EXPORT int BotController_SetBuyPlan(int slot, const char* aliases)
 {
     if (slot < 0 || slot >= cs2bc::buy_controller_state::kMaxSlots) return -2;
-    cs2bc::buy_controller_state::Set(slot, SplitAliases(aliases), false);
-    return 0;
+    return cs2bc::buy_controller_state::Set(slot, SplitAliases(aliases), false) ? 0 : -1;
 }
 
 extern "C" BC_EXPORT int BotController_SetRoundBuyPlan(int slot, uint32_t pawn, const char* aliases)
@@ -181,15 +228,13 @@ extern "C" BC_EXPORT int BotController_SetRoundBuyPlan(int slot, uint32_t pawn, 
 extern "C" BC_EXPORT int BotController_SetBuySkip(int slot)
 {
     if (slot < 0 || slot >= cs2bc::buy_controller_state::kMaxSlots) return -2;
-    cs2bc::buy_controller_state::Set(slot, {}, true);
-    return 0;
+    return cs2bc::buy_controller_state::Set(slot, {}, true) ? 0 : -1;
 }
 
 extern "C" BC_EXPORT int BotController_ClearBuyPlan(int slot)
 {
     if (slot < 0 || slot >= cs2bc::buy_controller_state::kMaxSlots) return -2;
-    cs2bc::buy_controller_state::Clear(slot);
-    return 0;
+    return cs2bc::buy_controller_state::Clear(slot) ? 0 : -1;
 }
 
 extern "C" BC_EXPORT int BotController_ClearAllBuyPlans()

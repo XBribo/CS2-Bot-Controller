@@ -83,6 +83,13 @@ bool LoadFromSchema(char* error, size_t maxlen)
     if (!cs2_sdk::schema::ResolveFields(fields, error, maxlen)) return false;
 
     g_nodeAbsRotation = cs2_sdk::schema::GetFieldOffset("CGameSceneNode", "m_angAbsRotation");
+    g_pawnBot = cs2_sdk::schema::GetFieldOffset("CCSPlayerPawn", "m_pBot");
+    const char* axes[] = { "m_vecX", "m_vecY", "m_vecZ" };
+    for (int i = 0; i < 3; ++i)
+    {
+        const cs2_sdk::schema::Field axisFields[] = { { "CBaseModelEntity", "m_vecViewOffset" }, { "CNetworkViewOffsetVector", axes[i] } };
+        g_viewOffset[i] = cs2_sdk::schema::GetEmbeddedFieldOffset(axisFields);
+    }
 
     const cs2_sdk::schema::Field itemFields[] = {
         { "CEconEntity", "m_AttributeManager" },

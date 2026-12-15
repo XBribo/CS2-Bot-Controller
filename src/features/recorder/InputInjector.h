@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "ViewControl.h"
+
 #include <cstdint>
 #include <string>
 
@@ -53,6 +55,10 @@ bool UpdateUsercmdMovement(int slot, int64_t movementId, float forwardMove, floa
 
 // Cancels a movement token.
 bool CancelUsercmdMovement(int slot, int64_t movementId);
+
+int64_t StartViewControl(int slot, view_control::Target target);
+bool UpdateViewControl(int slot, int64_t id, view_control::Target target);
+bool StopViewControl(int slot, int64_t id);
 
 // Suppresses buttons for a fixed duration.
 bool SuppressUsercmd(int slot, uint64_t buttonMask, int durationMs);

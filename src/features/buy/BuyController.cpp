@@ -78,12 +78,12 @@ KHook::Return<void> HookedOnUpdate(void* self, void* me) noexcept
 
 } // namespace
 
-bool ReserveOnce(int slot, uint32_t pawn, const std::vector<std::string>& items)
+bool ReserveOnce(int slot, uint32_t pawn, const std::vector<std::string>& items, int64_t token)
 {
     if (!ThreadInMainThread() || !g_buyOnceReady ||
         !dispatch::g_gameClients || !dispatch::g_engine || motion_recorder::IsReplaying(slot)) return false;
     auto* globals = dispatch::g_engine->GetServerGlobals();
-    return globals && buy_controller_state::ReserveOnce(slot, pawn, items, globals->curtime);
+    return globals && buy_controller_state::ReserveOnce(slot, pawn, items, globals->curtime, token);
 }
 
 void UpdatePending(void* bot)

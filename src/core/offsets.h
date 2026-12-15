@@ -69,6 +69,9 @@ inline int g_entBodyComponent = -1;
 inline int g_bodySceneNode = -1;
 inline int g_nodeAbsOrigin = -1;
 inline int g_nodeAbsRotation = -1;
+inline int g_viewOffset[3] = { -1, -1, -1 };
+inline bool HasViewOffset() { return g_viewOffset[0] >= 0 && g_viewOffset[1] >= 0 && g_viewOffset[2] >= 0; }
+inline int g_pawnBot = -1;
 
 // ---- CCSPlayerPawn ----
 

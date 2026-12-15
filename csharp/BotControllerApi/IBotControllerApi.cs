@@ -4,11 +4,17 @@ namespace BotControllerApi
 {
     public interface IBotControllerApi
     {
+        // Only breaking changes raise this version.
         int ApiVersion { get; }
 
         // ---- locks ----
 
-        // All / Aim
+        // Acquisition returns a positive token or -1.
+        long AcquireLock(int slot, LockKind kind) => -1;
+        long AcquireLock(int slot, LockTarget target) => -1;
+        bool ReleaseLock(int slot, long token) => false;
+
+        // Shared unlocks leave owned locks intact.
         bool Lock(int slot, LockKind kind);
 
         // Locks an engine weapon slot.
@@ -18,10 +24,10 @@ namespace BotControllerApi
 
         bool UnlockAll(LockKind kind);
 
-        // Queries All/Aim locks; weapon locks use GetWeaponLock.
+        // Checks All and Aim locks.
         bool IsLocked(int slot, LockKind kind);
 
-        // Locked weapon slot, or None.
+        // Returns the active weapon lock or None.
         LockTarget GetWeaponLock(int slot);
 
         // ---- recording ----
@@ -37,7 +43,7 @@ namespace BotControllerApi
         // Copies completed frames.
         RecordingClip? GetClip(int slot, int? frames = null);
 
-        // Returns the full clip and keeps its tail in the rolling buffer.
+        // Returns the clip and buffers its tail.
         RecordingClip? ToBuffer(int slot, int frames) => null;
 
         // ---- replay ----
@@ -59,24 +65,24 @@ namespace BotControllerApi
 
         bool IsReplaying(int slot);
 
-        // Last completed frame, initially zero.
+        // Returns frame zero until a frame completes.
         bool TryGetReplayTick(int slot, out ReplayTick tick);
 
         // ---- weapons ----
 
-        // Switches a Bot/player weapon; API name retained.
+        // Switches a bot or player weapon.
         bool SwitchBotWeapon(int slot, int defIndex);
 
-        // Bot/player weapon definition; negative if unresolved.
+        // Unresolved weapons return a negative ID.
         int BotActiveWeaponDef(int slot);
 
-        // Starts button injection; returns a token.
+        // Returns a button injection token.
         long InjectUsercmd(int slot, ulong buttonMask, int durationMs = 0);
 
         // Cancels a button-injection token.
         bool CancelUsercmdInjection(int slot, long injectionId);
 
-        // Starts persistent movement; returns a token.
+        // Returns a persistent movement token.
         long StartUsercmdMovement(int slot, float forwardMove, float leftMove);
 
         // Updates a movement token.
@@ -89,10 +95,20 @@ namespace BotControllerApi
         // Cancels a movement token.
         bool CancelUsercmdMovement(int slot, long movementId);
 
+        // Tracks a world point from the bot's eyes.
+        long StartLookAt(int slot, float x, float y, float z) => -1;
+        bool UpdateLookAt(int slot, long token, float x, float y, float z) => false;
+        bool StopLookAt(int slot, long token) => StopViewControl(slot, token);
+
+        // Holds pitch and yaw in degrees. Both modes share view tokens.
+        long StartViewControl(int slot, float pitch, float yaw) => -1;
+        bool UpdateViewControl(int slot, long token, float pitch, float yaw) => false;
+        bool StopViewControl(int slot, long token) => false;
+
         // Suppresses buttons for a fixed duration.
         bool SuppressUsercmd(int slot, ulong buttonMask, int durationMs);
 
-        // Starts persistent suppression; returns a token.
+        // Returns a persistent suppression token.
         long StartUsercmdSuppression(int slot, ulong buttonMask);
 
         // Cancels a suppression token.
@@ -100,10 +116,10 @@ namespace BotControllerApi
 
         // ---- profile ----
 
-        // Reads the current Bot profile; false if unavailable.
+        // Reads the current bot profile.
         bool GetBotProfile(int slot, out BotProfileData profile);
 
-        // The profile name can differ from the displayed player name.
+        // Profile and display names may differ.
         bool GetBotProfileName(int slot, out string name);
 
         // Requires the game thread.
@@ -111,26 +127,32 @@ namespace BotControllerApi
 
         // ---- buy plans ----
 
-        // Force a bot's per-round buy.
+        // Owned plans are exclusive.
+        long AcquireBuyPlan(int slot, string aliases) => -1;
+        long AcquireBuySkip(int slot) => -1;
+        long AcquireRoundBuyPlan(int slot, uint pawnHandle, string aliases) => -1;
+        bool ReleaseBuyPlan(int slot, long token) => false;
+
+        // Shared plans cannot replace or clear owned plans.
         bool SetBuyPlan(int slot, string aliases);
 
-        // Buy once for this pawn; clear at round end.
+        // The caller clears this plan at round end.
         bool SetRoundBuyPlan(int slot, uint pawnHandle, string aliases) => false;
 
-        // Force a bot to buy nothing each round.
+        // Skips buying each round.
         bool SetBuySkip(int slot);
 
-        // Clears the plan and restores native buying.
+        // Clears the shared plan.
         bool ClearBuyPlan(int slot);
 
         bool ClearAllBuyPlans();
 
-        // Buy count: -1 no plan, 0 skip/empty, >0 alias count.
+        // Missing plans return -1.
         int BuyPlanItemCount(int slot);
 
         // ---- voice ----
 
-        // Returns 0 when ready; negative values report setup errors.
+        // Negative values indicate a setup error.
         int GetVoiceStatus();
 
         // Sends an Opus frame to the recipient slot.

@@ -21,8 +21,8 @@ void* UpdateAddress();
 void* UpkeepAddress();
 void* UpdateLookAnglesAddress();
 
-// Checks replay view support.
-bool ReplayViewReady();
+bool ViewReady();
+bool ApplyEyeAngles(void* pawn, float pitch, float yaw);
 
 // Publishes eye angles; stops replay on failure.
 bool ApplyReplayEyeAngles(int slot, void* pawn, float pitch, float yaw);

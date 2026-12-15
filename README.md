@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="License"></a>
 </p>
 
-[Docs](https://xbribo.github.io/docs/controller/) · [Quick Start](#quick-start) · [Commands](#commands) · [Record and Replay](#record-and-replay)
+[Docs](https://xbribo.github.io/docs/controller/) · [Plugin API](https://xbribo.github.io/docs/controller/#plugin-integration) · [Quick Start](#quick-start) · [Commands](#commands) · [Record and Replay](#record-and-replay)
 
 </div>
 
@@ -38,12 +38,12 @@ Use player slots (`0–63`). For weapon locks, `slot1` through `slot5` are weapo
 | --- | --- |
 | `bc_status` | Show bot locks and replay status |
 | `bc_lock <all\|aim\|weapon> <slot> [slot1..slot5]` | Pause bot AI, lock aim, or lock weapon selection |
-| `bc_unlock <all\|aim\|weapon> <slot>` | Remove a lock |
-| `bc_unlock_all <all\|aim\|weapon>` | Remove one lock kind from all bots |
+| `bc_unlock <all\|aim\|weapon> <slot>` | Remove a shared lock |
+| `bc_unlock_all <all\|aim\|weapon>` | Remove shared locks of one kind from all bots |
 | `bc_buy <slot> <alias> [alias...]` | Set a per-round buy plan |
 | `bc_buy_skip <slot>` | Skip buying each round |
-| `bc_unbuy <slot>` | Remove a buy plan |
-| `bc_unbuy_all` | Remove all buy plans |
+| `bc_unbuy <slot>` | Remove a shared buy plan |
+| `bc_unbuy_all` | Remove all shared buy plans |
 | `bc_profile <slot>` | Show profile and weapon preferences |
 
 ## Record and Replay

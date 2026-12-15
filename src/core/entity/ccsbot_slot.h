@@ -17,6 +17,9 @@ struct PlayerEntities
 // Returns a diagnostic on failure, nullptr on success. Ownership is caller-specific.
 const char* ResolvePlayerEntities(int slot, int pawnOffset, PlayerEntities& out);
 
+void* ResolveSceneNode(void* entity);
+void* ResolvePawnBot(void* pawn, uint32_t controllerHandle);
+
 struct PawnControllerHandles
 {
     uint32_t controllerHandle;

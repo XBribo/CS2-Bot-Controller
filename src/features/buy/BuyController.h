@@ -13,7 +13,7 @@ namespace buy_controller_hooks {
 // Resolve sig + offsets and install the detour.
 bool Install(const nlohmann::json& gd, const cs2_sdk::modules::ModuleInfo& serverModule, char* errorOut, size_t errorOutLen);
 
-bool ReserveOnce(int slot, uint32_t pawn, const std::vector<std::string>& items);
+bool ReserveOnce(int slot, uint32_t pawn, const std::vector<std::string>& items, int64_t token = 0);
 void UpdatePending(void* bot);
 void Remove();
 

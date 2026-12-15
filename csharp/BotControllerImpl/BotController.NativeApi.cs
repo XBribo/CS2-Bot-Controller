@@ -1,5 +1,6 @@
 // Native bridge for managed providers.
-// Engine calls: main thread. Stopped-buffer copies and loads: worker-safe.
+// Engine calls run on the game thread.
+// Workers may load clips and copy stopped recordings.
 
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -15,8 +16,14 @@ namespace BotControllerApi
                 ? NativeBridge.Handle ?? throw new DllNotFoundException("BotController not bound.")
                 : 0);
 
-        // Sentinel weapon def meaning "any knife"
+        // KnifeDef matches any knife.
         public const int KnifeDef = 9001;
+
+        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
+        private static extern long BotController_AcquireLock(int slot, int kind, int arg);
+
+        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int BotController_ReleaseLock(int slot, long token);
 
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_Lock(int slot, int kind, int arg);
@@ -30,42 +37,43 @@ namespace BotControllerApi
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_IsLocked(int slot, int kind);
 
-        // Button injection export.
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern long BotController_InjectUsercmd(
             int slot, ulong buttonMask, int durationMs);
 
-        // Persistent movement export.
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern long BotController_StartUsercmdMovement(
             int slot, float forwardMove, float leftMove);
 
-        // Movement update export.
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_UpdateUsercmdMovement(
             int slot, long movementId, float forwardMove, float leftMove);
 
-        // Movement cancellation export.
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_CancelUsercmdMovement(
             int slot, long movementId);
 
-        // Button-injection cancellation export.
+        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
+        private static extern long BotController_StartViewControl(int slot, int world, float x, float y, float z);
+
+        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int BotController_UpdateViewControl(int slot, long token, int world, float x, float y, float z);
+
+        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int BotController_StopViewControl(int slot, long token);
+
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_CancelUsercmdInjection(
             int slot, long injectionId);
 
-        // Timed suppression export.
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_SuppressUsercmd(
             int slot, ulong buttonMask, int durationMs);
 
-        // Persistent suppression export.
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern long BotController_StartUsercmdSuppression(
             int slot, ulong buttonMask);
 
-        // Suppression cancellation export.
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_CancelUsercmdSuppression(
             int slot, long suppressionId);
@@ -153,6 +161,13 @@ namespace BotControllerApi
         private static extern int BotController_SetBotProfileSized(int slot, in BotProfilePatch patch, int patchSize);
 
         [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
+        private static extern long BotController_AcquireBuyPlan(int slot,
+            [MarshalAs(UnmanagedType.LPStr)] string aliases, uint pawnHandle);
+
+        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int BotController_ReleaseBuyPlan(int slot, long token);
+
+        [DllImport("BotController", CallingConvention = CallingConvention.Cdecl)]
         private static extern int BotController_SetBuyPlan(int slot,
             [MarshalAs(UnmanagedType.LPStr)] string aliases);
 
@@ -193,22 +208,18 @@ namespace BotControllerApi
             int tick,
             int audibleMask);
 
-        // Starts button injection; returns a token.
         public static long InjectUsercmd(int slot, ulong buttonMask, int durationMs = 0)
             => BotController_InjectUsercmd(slot, buttonMask, durationMs);
 
-        // Cancels a button-injection token.
         public static bool CancelUsercmdInjection(int slot, long injectionId)
             => BotController_CancelUsercmdInjection(slot, injectionId) == 0;
 
-        // Starts persistent movement; returns a token.
         public static long StartUsercmdMovement(
             int slot,
             float forwardMove,
             float leftMove)
             => BotController_StartUsercmdMovement(slot, forwardMove, leftMove);
 
-        // Updates a movement token.
         public static bool UpdateUsercmdMovement(
             int slot,
             long movementId,
@@ -217,29 +228,47 @@ namespace BotControllerApi
             => BotController_UpdateUsercmdMovement(
                 slot, movementId, forwardMove, leftMove) == 0;
 
-        // Cancels a movement token.
         public static bool CancelUsercmdMovement(int slot, long movementId)
             => BotController_CancelUsercmdMovement(slot, movementId) == 0;
 
-        // Suppresses buttons for a fixed duration.
+        public static long StartLookAt(int slot, float x, float y, float z)
+            => BotController_StartViewControl(slot, 1, x, y, z);
+
+        public static bool UpdateLookAt(int slot, long token, float x, float y, float z)
+            => BotController_UpdateViewControl(slot, token, 1, x, y, z) == 0;
+
+        public static long StartViewControl(int slot, float pitch, float yaw)
+            => BotController_StartViewControl(slot, 0, pitch, yaw, 0);
+
+        public static bool UpdateViewControl(int slot, long token, float pitch, float yaw)
+            => BotController_UpdateViewControl(slot, token, 0, pitch, yaw, 0) == 0;
+
+        public static bool StopViewControl(int slot, long token)
+            => BotController_StopViewControl(slot, token) == 0;
+
         public static bool SuppressUsercmd(int slot, ulong buttonMask, int durationMs)
             => BotController_SuppressUsercmd(slot, buttonMask, durationMs) == 0;
 
-        // Starts persistent suppression; returns a token.
         public static long StartUsercmdSuppression(int slot, ulong buttonMask)
             => BotController_StartUsercmdSuppression(slot, buttonMask);
 
-        // Cancels a suppression token.
         public static bool CancelUsercmdSuppression(int slot, long suppressionId)
             => BotController_CancelUsercmdSuppression(slot, suppressionId) == 0;
 
         // ---- locks ----
 
-        // All / Aim
+        public static long AcquireLock(int slot, LockKind kind)
+            => BotController_AcquireLock(slot, (int)kind, 0);
+
+        public static long AcquireLock(int slot, LockTarget target)
+            => BotController_AcquireLock(slot, (int)LockKind.Weapon, (int)target);
+
+        public static bool ReleaseLock(int slot, long token)
+            => BotController_ReleaseLock(slot, token) == 0;
+
         public static bool Lock(int slot, LockKind kind)
             => BotController_Lock(slot, (int)kind, 0) == 0;
 
-        // Weapon: arg is the engine slot to lock onto
         public static bool Lock(int slot, LockTarget target)
             => BotController_Lock(slot, (int)LockKind.Weapon, (int)target) == 0;
 
@@ -249,11 +278,9 @@ namespace BotControllerApi
         public static bool UnlockAll(LockKind kind)
             => BotController_UnlockAll((int)kind) == 0;
 
-        // Queries All/Aim locks; weapon locks use GetWeaponLock.
         public static bool IsLocked(int slot, LockKind kind)
             => BotController_IsLocked(slot, (int)kind) != 0;
 
-        // Locked weapon slot, or None.
         public static LockTarget GetWeaponLock(int slot)
             => (LockTarget)BotController_IsLocked(slot, (int)LockKind.Weapon);
 
@@ -346,12 +373,10 @@ namespace BotControllerApi
         public static bool StartReplay(int slot, bool loop = false)
             => BotController_StartReplay(slot, loop ? 1 : 0) == 0;
 
-        // Registers the current native Pawn.
         public static bool SetReplayPawn(int slot, nint pawn)
             => pawn != 0 &&
                BotController_SetReplayPawn(slot, unchecked((ulong)pawn)) == 0;
 
-        // Registered Pawn session ID.
         internal static ulong PawnGeneration(int slot) => BotController_GetPawnGeneration(slot);
 
         // Invalidates changed and disconnected pawns.
@@ -371,21 +396,17 @@ namespace BotControllerApi
 
         public static bool IsReplaying(int slot) => BotController_GetReplayCursor(slot) >= 0;
 
-        // Last completed frame or initial frame 0; false when inactive.
         public static bool TryGetReplayTick(int slot, out ReplayTick tick)
             => BotController_GetReplayTick(slot, out tick) == 0;
 
-        // Switches a Bot/player weapon; API name retained.
         public static bool SwitchBotWeapon(int slot, int defIndex)
             => BotController_SwitchBotWeapon(slot, defIndex) == 0;
 
-        // Bot/player weapon definition; negative if unresolved.
         public static int BotActiveWeaponDef(int slot)
             => BotController_GetBotActiveWeaponDef(slot);
 
         // ---- profile ----
 
-        // Reads the current Bot profile; false if unavailable.
         public static bool GetBotProfile(int slot, out BotProfileData profile)
             => BotController_GetProfile(slot, out profile) == 0;
 
@@ -420,34 +441,39 @@ namespace BotControllerApi
 
         // ---- buy plans ----
 
-        // Force a bot's per-round buy.
+        public static long AcquireBuyPlan(int slot, string aliases)
+            => string.IsNullOrEmpty(aliases) ? -1 : BotController_AcquireBuyPlan(slot, aliases, 0);
+
+        public static long AcquireBuySkip(int slot) => BotController_AcquireBuyPlan(slot, "", 0);
+
+        public static long AcquireRoundBuyPlan(int slot, uint pawnHandle, string aliases)
+            => pawnHandle == 0 ? -1 : BotController_AcquireBuyPlan(slot, aliases, pawnHandle);
+
+        public static bool ReleaseBuyPlan(int slot, long token)
+            => BotController_ReleaseBuyPlan(slot, token) == 0;
+
         public static bool SetBuyPlan(int slot, string aliases)
             => BotController_SetBuyPlan(slot, aliases ?? "") == 0;
 
         public static bool SetRoundBuyPlan(int slot, uint pawnHandle, string aliases)
             => BotController_SetRoundBuyPlan(slot, pawnHandle, aliases) == 0;
 
-        // Force a bot to buy nothing each round.
         public static bool SetBuySkip(int slot)
             => BotController_SetBuySkip(slot) == 0;
 
-        // Clears the plan and restores native buying.
         public static bool ClearBuyPlan(int slot)
             => BotController_ClearBuyPlan(slot) == 0;
 
         public static bool ClearAllBuyPlans()
             => BotController_ClearAllBuyPlans() == 0;
 
-        // Buy count: -1 no plan, 0 skip/empty, >0 alias count.
         public static int BuyPlanItemCount(int slot)
             => BotController_GetBuyPlanItemCount(slot);
 
         // ---- voice ----
 
-        // Returns 0 when ready; negative values report setup errors.
         public static int GetVoiceStatus() => BotController_GetVoiceStatus();
 
-        // Sends an Opus frame to the recipient slot.
         public static int SendVoiceFrame(
             int recipientSlot,
             int senderClient,

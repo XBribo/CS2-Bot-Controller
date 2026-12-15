@@ -169,7 +169,7 @@ bool BotControllerPlugin::Unload(char* error, size_t maxlen)
     cs2bc::input_injector::Remove();
     cs2bc::motion_recorder::ClearAll();
     cs2bc::buy_controller_hooks::Remove();
-    cs2bc::buy_controller_state::ClearAll();
+    cs2bc::buy_controller_state::ResetAll();
     cs2bc::bot_controller_hooks::Remove();
     cs2bc::weapon_locker_hooks::Remove();
     cs2bc::input_injector::pawn_binding::ClearAll();

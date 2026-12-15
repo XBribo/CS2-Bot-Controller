@@ -4,6 +4,7 @@
 #include "CommandHistory.h"
 #include "RecordingBuffer.h"
 #include "BotController.h"
+#include "ViewControl.h"
 #include "dispatch.h"
 #include "InputInjector.h"
 #include "PawnBinding.h"
@@ -202,7 +203,6 @@ bool ValidReleasePose(const float* position, const float* quaternion)
 static int ReplayWeaponSelectForDef(const WeaponSession& session, int recordedDef);
 // Restores Pawn state before native drops.
 bool PrepareReplayDropPawn(int slot, void* services, const ReplayDropEvent& event);
-void* ResolveSceneNode(void* entity);
 
 // Checks either faction's fire grenade.
 bool IsFireGrenadeDef(int defIndex) { return defIndex == kMolotovDef || defIndex == kIncendiaryDef; }
@@ -355,15 +355,6 @@ bool WriteVector3(void* base, int offset, float x, float y, float z)
     return TryWriteMemory(base, offset, values, sizeof(values));
 }
 
-void* ResolveSceneNode(void* entity)
-{
-    void* body = nullptr;
-    if (!GuardedRead(entity, tg::g_entBodyComponent, body) || !body) return nullptr;
-
-    void* node = nullptr;
-    return GuardedRead(body, tg::g_bodySceneNode, node) ? node : nullptr;
-}
-
 // Tracks stacked-grenade splits during drops.
 KHook::Return<char> DropReleaseOuterPre(void* weaponServices, void* weapon, int, const float*) noexcept
 {
@@ -501,13 +492,6 @@ std::shared_ptr<const RecordingClip> ToBuffer(int slot, int frames)
     return r.buffer.ToBuffer(frames, r.recording.load());
 }
 
-bool StopRecord(int slot)
-{
-    if (!ValidSlot(slot)) return false;
-    if (g_rec[slot].recording.load(std::memory_order_acquire)) InvalidateSlot(slot);
-    return true;
-}
-
 void AbortRecord(int slot, const char* reason)
 {
     BC_LOG_WARN("slot %d: %s; recording stopped", slot, reason);
@@ -523,6 +507,15 @@ static void FinishRecordingLocked(int slot, RecordState& r)
     r.ResetPending();
     r.liveWs.store(nullptr, std::memory_order_relaxed);
     r.currentDef.store(-1, std::memory_order_relaxed);
+}
+
+bool StopRecord(int slot)
+{
+    if (!ValidSlot(slot)) return false;
+    auto& r = g_rec[slot];
+    std::scoped_lock lock(r.mu);
+    if (r.recording.load(std::memory_order_acquire)) FinishRecordingLocked(slot, r);
+    return true;
 }
 
 void InvalidateSlot(int slot)
@@ -1191,18 +1184,10 @@ void WriteMovementServiceState(void* services, const MovementSnapshot& s)
     WriteField(services, tg::g_servicesDesiresDuck, s.desiresDuck);
 }
 
-// Normalizes replay yaw.
-float NormalizeReplayYaw(float yaw)
-{
-    yaw = std::fmod(yaw + 180.0F, 360.0F);
-    if (yaw < 0.0F) yaw += 360.0F;
-    return yaw - 180.0F;
-}
-
 // Restores entry angles for grenade parameter caching.
 void WriteRawViewAnglesToPawn(void* pawn, float pitch, float yaw)
 {
-    const float normalizedYaw = NormalizeReplayYaw(yaw);
+    const float normalizedYaw = view_control::NormalizeYaw(yaw);
     WriteVector3(pawn, tg::g_pawnViewAngle, pitch, normalizedYaw, 0.0F);
     WriteVector3(pawn, tg::g_pawnEyeAngles, pitch, normalizedYaw, 0.0F);
 }
@@ -1210,7 +1195,7 @@ void WriteRawViewAnglesToPawn(void* pawn, float pitch, float yaw)
 // Seeds view history with command-entry angles.
 void WriteReplayViewHistory(void* services, void* pawn, float pitch, float yaw)
 {
-    const float normalizedYaw = NormalizeReplayYaw(yaw);
+    const float normalizedYaw = view_control::NormalizeYaw(yaw);
     WriteVector3(pawn, tg::g_pawnViewAnglePrevious, pitch, normalizedYaw, 0.0F);
     WriteVector3(services, tg::g_servicesOldViewAngles, pitch, normalizedYaw, 0.0F);
 }
@@ -1236,7 +1221,7 @@ bool PrepareReplayDropPawn(int slot, void* services, const ReplayDropEvent& even
     const bool alignStationaryBody = (pre.entityFlags & tg::kFlOnGround) != 0 && std::fabs(pre.velX) < 0.01F && std::fabs(pre.velY) < 0.01F;
     const bool hasRecordedBodyYaw = (event.vectorFlags & ReplayDropBodyYaw) != 0;
     const float bodyYaw = hasRecordedBodyYaw ? event.target[0] : pre.yaw;
-    const float angles[3] = { 0.0F, NormalizeReplayYaw(bodyYaw), 0.0F };
+    const float angles[3] = { 0.0F, view_control::NormalizeYaw(bodyYaw), 0.0F };
     const float* teleportAngles = alignStationaryBody ? angles : nullptr;
     using TeleportFn = void(CS2_SDK_FASTCALL*)(void*, const float*, const float*, const float*);
     reinterpret_cast<TeleportFn>(target)(pawn, position, teleportAngles, velocity);

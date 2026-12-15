@@ -106,6 +106,25 @@ PawnControllerHandles ReadPawnControllerHandles(void* pawn)
     return out;
 }
 
+void* ResolveSceneNode(void* entity)
+{
+    void* body = nullptr;
+    void* node = nullptr;
+    return GuardedRead(entity, tg::g_entBodyComponent, body) && GuardedRead(body, tg::g_bodySceneNode, node) ? node : nullptr;
+}
+
+void* ResolvePawnBot(void* pawn, uint32_t controllerHandle)
+{
+    const auto handles = ReadPawnControllerHandles(pawn);
+    if (handles.controllerHandle != controllerHandle ||
+        (handles.originalControllerIndex > 0 && handles.originalControllerHandle != controllerHandle))
+        return nullptr;
+
+    void* bot = nullptr;
+    void* botPawn = nullptr;
+    return GuardedRead(pawn, tg::g_pawnBot, bot) && GuardedRead(bot, tg::g_botPawn, botPawn) && botPawn == pawn ? bot : nullptr;
+}
+
 SlotResolution ResolveSlot(void* bot)
 {
     SlotResolution out{ .pawn = nullptr, .pawnEntIndex = -1, .slot = -1 };

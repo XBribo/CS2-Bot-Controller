@@ -16,6 +16,7 @@ struct Entry
     BuyPlan plan;
     uint32_t pawn{};
     float submitted{};
+    int64_t token{};
 };
 
 std::array<Entry, kMaxSlots> g_plans{};
@@ -23,13 +24,22 @@ std::mutex g_mu;
 std::atomic<uint64_t> g_pending{};
 uint64_t Bit(int slot) { return uint64_t{1} << slot; }
 
+void Erase(int slot)
+{
+    g_pending.fetch_and(~Bit(slot));
+    g_plans[slot] = {};
+}
+
 } // namespace
 
-void Set(int slot, const std::vector<std::string>& items, bool skip)
+bool Set(int slot, const std::vector<std::string>& items, bool skip, int64_t token)
 {
     std::scoped_lock lk(g_mu);
+    auto& entry = g_plans[slot];
+    if (entry.present && (entry.token || token)) return false;
+    entry = { .present = true, .plan = { skip, items }, .token = token };
     g_pending.fetch_and(~Bit(slot));
-    g_plans[slot] = {true, {skip, items}};
+    return true;
 }
 
 bool Copy(int slot, BuyPlan& out)
@@ -48,12 +58,12 @@ bool SuppressesNative(int slot)
 
 uint64_t PendingSlots() { return g_pending.load(std::memory_order_relaxed); }
 
-bool ReserveOnce(int slot, uint32_t pawn, const std::vector<std::string>& items, float now)
+bool ReserveOnce(int slot, uint32_t pawn, const std::vector<std::string>& items, float now, int64_t token)
 {
     if (!pawn || pawn == UINT32_MAX || items.empty()) return false;
     std::scoped_lock lk(g_mu);
     if (g_plans[slot].present) return false;
-    g_plans[slot] = {true, {true, items}, pawn, now};
+    g_plans[slot] = { true, { true, items }, pawn, now, token };
     g_pending.fetch_or(Bit(slot));
     return true;
 }
@@ -75,14 +85,28 @@ Claim ClaimOnce(int slot, uint32_t pawn, float now, bool eligible, bool inZone, 
     return result;
 }
 
-void Clear(int slot)
+bool Clear(int slot, int64_t token)
 {
     std::scoped_lock lk(g_mu);
-    g_pending.fetch_and(~Bit(slot));
-    g_plans[slot] = Entry{};
+    if (g_plans[slot].token != token) return false;
+    Erase(slot);
+    return true;
 }
 
 void ClearAll()
+{
+    std::scoped_lock lk(g_mu);
+    for (int slot = 0; slot < kMaxSlots; ++slot)
+        if (g_plans[slot].present && !g_plans[slot].token) Erase(slot);
+}
+
+void Reset(int slot)
+{
+    std::scoped_lock lk(g_mu);
+    Erase(slot);
+}
+
+void ResetAll()
 {
     std::scoped_lock lk(g_mu);
     g_pending.store(0);

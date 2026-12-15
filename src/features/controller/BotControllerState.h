@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 namespace cs2bc {
 namespace bot_controller_state {
 // Slots are validated by dispatch or entity resolution.
@@ -17,7 +19,10 @@ void SetAll(int slot, bool locked);
 void ClearAllAll();
 int CountAll();
 
-// Aim lock: Upkeep only.
+uint64_t ViewSlots();
+void SetView(int slot, bool active);
+
+// View requests also hold aim.
 bool GetAim(int slot);
 void SetAim(int slot, bool locked);
 void ClearAllAim();

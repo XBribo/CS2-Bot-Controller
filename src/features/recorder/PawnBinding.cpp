@@ -77,27 +77,33 @@ Binding RegisteredBinding(int slot)
     return {};
 }
 
+bool IsAlive(const Binding& binding)
+{
+    uint8_t lifeState = 0xFF;
+    return binding.pawn && GuardedRead(binding.pawn, g_lifeState, lifeState) && lifeState == 0;
+}
+
+bool IsLiveBot(const Binding& binding) { return IsAlive(binding) && ResolvePawnBot(binding.pawn, binding.controllerHandle); }
+
 // Reads a living Pawn's weapon services.
 void* ReadWeaponServices(const Binding& binding)
 {
-    uint8_t lifeState = 0xFF;
     void* weapons = nullptr;
     void* owner = nullptr;
-    if (!binding.pawn || !GuardedRead(binding.pawn, g_lifeState, lifeState) || lifeState != 0 ||
-        !GuardedRead(binding.pawn, tg::g_pawnWeaponServices, weapons) || !weapons || !GuardedRead(weapons, tg::g_servicesPawn, owner) ||
-        owner != binding.pawn)
+    if (!IsAlive(binding) || !GuardedRead(binding.pawn, tg::g_pawnWeaponServices, weapons) || !weapons ||
+        !GuardedRead(weapons, tg::g_servicesPawn, owner) || owner != binding.pawn)
         return nullptr;
     return weapons;
 }
 
 // Input binds the current pawn; explicit registrations must also match the caller's pointer.
-bool BindPawn(int slot, void* expectedPawn)
+bool BindPawn(int slot, void* expectedPawn, bool botOnly = false)
 {
     if (!ValidSlot(slot)) return false;
     const Binding registered = RegisteredBinding(slot);
     if (registered.pawn)
     {
-        if (!expectedPawn || registered.pawn == expectedPawn) return true;
+        if (!expectedPawn || registered.pawn == expectedPawn) return !botOnly || IsLiveBot(registered);
         BC_LOG_WARN("slot %d: registration failed (player pawn mismatch)", slot);
         return false;
     }
@@ -113,6 +119,7 @@ bool BindPawn(int slot, void* expectedPawn)
         BC_LOG_WARN("slot %d: registration failed (%s)", slot, failure);
         return false;
     }
+    if (botOnly && !IsLiveBot(current)) return false;
     motion_recorder::InvalidateSlot(slot);
     {
         std::scoped_lock lock(g_bindingMutexes[slot]);
@@ -163,7 +170,7 @@ void* CurrentWeaponServices(int slot) { return ReadWeaponServices(CurrentBinding
 void* RegisteredWeaponServices(int slot) { return ReadWeaponServices(RegisteredBinding(slot)); }
 
 // New input requests explicitly bind the current pawn.
-bool BindCurrentPawn(int slot) { return BindPawn(slot, nullptr); }
+bool BindCurrentPawn(int slot, bool botOnly) { return BindPawn(slot, nullptr, botOnly); }
 
 // Reads the service's owner slot.
 int ServicesToSlot(void* services)

@@ -222,13 +222,13 @@ CON_COMMAND_F(bc_unlock, // NOLINT(bugprone-throwing-static-initialization)
         return;
     }
     int rc = dispatch::Unlock(slot, kind);
-    if (rc == 0) commands::PrintToCaller(context, "[BC] unlocked slot %d (%s)\n", slot, commands::KindName(kind));
+    if (rc == 0) commands::PrintToCaller(context, "[BC] shared lock cleared slot %d (%s)\n", slot, commands::KindName(kind));
     else
         commands::PrintToCaller(context, "[BC] error: unlock failed (rc=%d)\n", rc);
 }
 
 CON_COMMAND_F(bc_unlock_all, // NOLINT(bugprone-throwing-static-initialization)
-              "bc_unlock_all <all|aim|weapon>  Release every lock of that kind.",
+              "bc_unlock_all <all|aim|weapon>  Release shared locks of that kind.",
               FCVAR_NONE)
 {
     if (args.ArgC() < 2)
@@ -245,7 +245,7 @@ CON_COMMAND_F(bc_unlock_all, // NOLINT(bugprone-throwing-static-initialization)
     }
 
     int rc = dispatch::UnlockAll(kind);
-    if (rc == 0) commands::PrintToCaller(context, "[BC] unlocked all (%s)\n", commands::KindName(kind));
+    if (rc == 0) commands::PrintToCaller(context, "[BC] shared locks cleared (%s)\n", commands::KindName(kind));
     else
         commands::PrintToCaller(context, "[BC] error: unlock_all failed (rc=%d)\n", rc);
 }
@@ -304,7 +304,8 @@ CON_COMMAND_F(bc_buy, // NOLINT(bugprone-throwing-static-initialization)
     for (int i = 2; i < args.ArgC(); ++i)
         items.emplace_back(args.Arg(i));
 
-    buy_controller_state::Set(slot, items, false);
+    if (!buy_controller_state::Set(slot, items, false))
+        return commands::PrintToCaller(context, "[BC] slot %d has an owned buy plan\n", slot);
     commands::PrintToCaller(context, "[BC] buy plan set slot %d (%d items)\n", slot, static_cast<int>(items.size()));
 }
 
@@ -325,7 +326,7 @@ CON_COMMAND_F(bc_buy_skip, // NOLINT(bugprone-throwing-static-initialization)
         return;
     }
 
-    buy_controller_state::Set(slot, {}, true);
+    if (!buy_controller_state::Set(slot, {}, true)) return commands::PrintToCaller(context, "[BC] slot %d has an owned buy plan\n", slot);
     commands::PrintToCaller(context, "[BC] buy plan set slot %d -> skip\n", slot);
 }
 
@@ -346,16 +347,16 @@ CON_COMMAND_F(bc_unbuy, // NOLINT(bugprone-throwing-static-initialization)
         return;
     }
 
-    buy_controller_state::Clear(slot);
+    if (!buy_controller_state::Clear(slot)) return commands::PrintToCaller(context, "[BC] slot %d has an owned buy plan\n", slot);
     commands::PrintToCaller(context, "[BC] buy plan cleared slot %d\n", slot);
 }
 
 CON_COMMAND_F(bc_unbuy_all, // NOLINT(bugprone-throwing-static-initialization,misc-unused-parameters)
-              "bc_unbuy_all  Remove every bot buy plan.",
+              "bc_unbuy_all  Remove shared bot buy plans.",
               FCVAR_NONE)
 {
     buy_controller_state::ClearAll();
-    commands::PrintToCaller(context, "[BC] all buy plans cleared\n");
+    commands::PrintToCaller(context, "[BC] shared buy plans cleared\n");
 }
 
 CON_COMMAND_F(bc_profile, // NOLINT(bugprone-throwing-static-initialization)

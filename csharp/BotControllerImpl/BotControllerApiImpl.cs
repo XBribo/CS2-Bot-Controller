@@ -11,6 +11,10 @@ namespace BotControllerApi
         public void Dispose() => _active = false;
 
         // ---- locks ----
+        public long AcquireLock(int slot, LockKind kind) => _active ? BotController.AcquireLock(slot, kind) : -1;
+        public long AcquireLock(int slot, LockTarget target) => _active ? BotController.AcquireLock(slot, target) : -1;
+        public bool ReleaseLock(int slot, long token) => _active && BotController.ReleaseLock(slot, token);
+
         public bool Lock(int slot, LockKind kind) => _active && BotController.Lock(slot, kind);
         public bool Lock(int slot, LockTarget target) => _active && BotController.Lock(slot, target);
         public bool Unlock(int slot, LockKind kind) => _active && BotController.Unlock(slot, kind);
@@ -30,7 +34,6 @@ namespace BotControllerApi
         public bool LoadReplay(int slot, RecordingClip clip) => _active && BotController.LoadReplay(slot, clip);
         public bool TransferRecordingToReplay(int srcSlot, int dstSlot)
             => _active && BotController.TransferRecordingToReplay(srcSlot, dstSlot);
-        // Registers the current native Pawn.
         public bool SetReplayPawn(int slot, nint pawn) => _active && BotController.SetReplayPawn(slot, pawn);
         public bool StartReplay(int slot, bool loop = false) => _active && BotController.StartReplay(slot, loop);
         public bool StopReplay(int slot) => _active && BotController.StopReplay(slot);
@@ -47,16 +50,12 @@ namespace BotControllerApi
         public bool SwitchBotWeapon(int slot, int defIndex)
             => _active && BotController.SwitchBotWeapon(slot, defIndex);
         public int BotActiveWeaponDef(int slot) => _active ? BotController.BotActiveWeaponDef(slot) : -1;
-        // Starts button injection; returns a token.
         public long InjectUsercmd(int slot, ulong buttonMask, int durationMs = 0)
             => _active ? BotController.InjectUsercmd(slot, buttonMask, durationMs) : -1;
-        // Cancels a button-injection token.
         public bool CancelUsercmdInjection(int slot, long injectionId)
             => _active && BotController.CancelUsercmdInjection(slot, injectionId);
-        // Starts persistent movement; returns a token.
         public long StartUsercmdMovement(int slot, float forwardMove, float leftMove)
             => _active ? BotController.StartUsercmdMovement(slot, forwardMove, leftMove) : -1;
-        // Updates a movement token.
         public bool UpdateUsercmdMovement(
             int slot,
             long movementId,
@@ -64,16 +63,27 @@ namespace BotControllerApi
             float leftMove)
             => _active && BotController.UpdateUsercmdMovement(
                 slot, movementId, forwardMove, leftMove);
-        // Cancels a movement token.
         public bool CancelUsercmdMovement(int slot, long movementId)
             => _active && BotController.CancelUsercmdMovement(slot, movementId);
-        // Suppresses buttons for a fixed duration.
+
+        public long StartLookAt(int slot, float x, float y, float z)
+            => _active ? BotController.StartLookAt(slot, x, y, z) : -1;
+
+        public bool UpdateLookAt(int slot, long token, float x, float y, float z)
+            => _active && BotController.UpdateLookAt(slot, token, x, y, z);
+
+        public long StartViewControl(int slot, float pitch, float yaw)
+            => _active ? BotController.StartViewControl(slot, pitch, yaw) : -1;
+
+        public bool UpdateViewControl(int slot, long token, float pitch, float yaw)
+            => _active && BotController.UpdateViewControl(slot, token, pitch, yaw);
+
+        public bool StopViewControl(int slot, long token)
+            => _active && BotController.StopViewControl(slot, token);
         public bool SuppressUsercmd(int slot, ulong buttonMask, int durationMs)
             => _active && BotController.SuppressUsercmd(slot, buttonMask, durationMs);
-        // Starts persistent suppression; returns a token.
         public long StartUsercmdSuppression(int slot, ulong buttonMask)
             => _active ? BotController.StartUsercmdSuppression(slot, buttonMask) : -1;
-        // Cancels a suppression token.
         public bool CancelUsercmdSuppression(int slot, long suppressionId)
             => _active && BotController.CancelUsercmdSuppression(slot, suppressionId);
 
@@ -94,6 +104,12 @@ namespace BotControllerApi
             => _active && BotController.SetBotProfile(slot, in patch);
 
         // ---- buy plans ----
+        public long AcquireBuyPlan(int slot, string aliases) => _active ? BotController.AcquireBuyPlan(slot, aliases) : -1;
+        public long AcquireBuySkip(int slot) => _active ? BotController.AcquireBuySkip(slot) : -1;
+        public long AcquireRoundBuyPlan(int slot, uint pawnHandle, string aliases)
+            => _active ? BotController.AcquireRoundBuyPlan(slot, pawnHandle, aliases) : -1;
+        public bool ReleaseBuyPlan(int slot, long token) => _active && BotController.ReleaseBuyPlan(slot, token);
+
         public bool SetBuyPlan(int slot, string aliases) => _active && BotController.SetBuyPlan(slot, aliases);
         public bool SetRoundBuyPlan(int slot, uint pawnHandle, string aliases)
             => _active && BotController.SetRoundBuyPlan(slot, pawnHandle, aliases);

@@ -14,17 +14,19 @@ struct BuyPlan
 namespace buy_controller_state {
 constexpr int kMaxSlots = 64;
 
-void Set(int slot, const std::vector<std::string>& items, bool skip);
+bool Set(int slot, const std::vector<std::string>& items, bool skip, int64_t token = 0);
 bool Copy(int slot, BuyPlan& out);
 bool SuppressesNative(int slot);
 
-bool ReserveOnce(int slot, uint32_t pawn, const std::vector<std::string>& items, float now);
+bool ReserveOnce(int slot, uint32_t pawn, const std::vector<std::string>& items, float now, int64_t token = 0);
 uint64_t PendingSlots();
 enum class Claim { Wait, Dispatch, Expired, Invalidated };
 Claim ClaimOnce(int slot, uint32_t pawn, float now, bool eligible, bool inZone, BuyPlan& out);
 
-void Clear(int slot);
+bool Clear(int slot, int64_t token = 0);
 void ClearAll();
+void Reset(int slot);
+void ResetAll();
 
 // -1 if absent.
 int ItemCount(int slot);

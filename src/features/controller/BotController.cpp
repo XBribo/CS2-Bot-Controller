@@ -4,6 +4,7 @@
 
 #include "BotController.h"
 #include "BotControllerState.h"
+#include "ViewControl.h"
 #include "BuyController.h"
 #include "ccsbot_slot.h"
 #include "nlohmann/json.hpp"
@@ -16,7 +17,6 @@
 
 #include <cstdint>
 #include <cstdio>
-#include <cmath>
 #include <string>
 
 namespace tg = cs2bc::offsets;
@@ -36,24 +36,6 @@ cs2_sdk::hooks::NativeHook<void, void*> g_hookUpdate;
 cs2_sdk::hooks::NativeHook<void, void*> g_hookUpkeep;
 cs2_sdk::hooks::NativeHook<void, void*> g_hookUpdateLookAngles;
 cs2_sdk::hooks::NativeHook<void, void*, float*> g_hookSetEyeAngles;
-
-// Normalizes angles to [-180, 180).
-float NormalizeDeg(float angle)
-{
-    angle = std::fmod(angle + 180.0F, 360.0F);
-    if (angle < 0.0F) angle += 360.0F;
-    return angle - 180.0F;
-}
-
-// Publishes replay eye angles.
-bool ApplyReplayEyeAnglesInternal(void* pawn, float pitch, float yaw)
-{
-    if (!pawn || !ReplayViewReady()) return false;
-
-    float angle[3] = { pitch, NormalizeDeg(yaw), 0.0F };
-    g_hookSetEyeAngles.CallOriginal(pawn, angle);
-    return true;
-}
 
 // Skips AI during All locks or replay.
 KHook::Return<void> HookedUpdate(void* bot) noexcept
@@ -80,7 +62,7 @@ KHook::Return<void> HookedViewUpdate(void* bot) noexcept
     return { KHook::Action::Ignore };
 }
 
-// Engine eye-angle
+// Replay publishes its own eye angles.
 KHook::Return<void> HookedSetEyeAngles(void* pawn, float* angle) noexcept
 {
     if (!motion_recorder::HasAnyReplay()) return { KHook::Action::Ignore };
@@ -115,12 +97,12 @@ bool Install(const nlohmann::json& gd, const cs2_sdk::modules::ModuleInfo& serve
         BC_LOG_WARN("UpdateLookAngles unresolved (%s)", ulaErr);
     }
 
-    // Optional for locks and recording, required for replay.
+    // Replay and view control require SetEyeAngles.
     char seaErr[256] = { 0 };
     g_addrSetEyeAngles = cs2_sdk::gameconfig::ResolveSig(gd, serverModule, "CCSPlayerPawn::SetEyeAngles", seaErr, sizeof(seaErr));
     if (!g_addrSetEyeAngles)
     {
-        BC_LOG_WARN("replay disabled: SetEyeAngles unresolved (%s)", seaErr);
+        BC_LOG_WARN("view control and replay disabled: SetEyeAngles unresolved (%s)", seaErr);
     }
 
     // required: Update
@@ -153,13 +135,19 @@ bool Install(const nlohmann::json& gd, const cs2_sdk::modules::ModuleInfo& serve
     // optional: SetEyeAngles
     if (g_addrSetEyeAngles && !g_hookSetEyeAngles.Install(g_addrSetEyeAngles, &HookedSetEyeAngles))
     {
-        BC_LOG_WARN("replay disabled: SetEyeAngles hook failed");
+        BC_LOG_WARN("view control and replay disabled: SetEyeAngles hook failed");
         g_hookSetEyeAngles.Remove();
         g_addrSetEyeAngles = nullptr;
     }
 
     g_installed = true;
-    g_status = ReplayViewReady() ? "ok" : "degraded: replay view unavailable";
+    if (!ViewReady()) g_status = "degraded: view control and replay unavailable";
+    else if (tg::g_pawnBot < 0)
+        g_status = "degraded: bot view control unavailable";
+    else if (!tg::HasViewOffset())
+        g_status = "degraded: world targets unavailable";
+    else
+        g_status = "ok";
     return true;
 }
 
@@ -180,14 +168,22 @@ void* UpkeepAddress() { return g_addrUpkeep; }
 void* UpdateLookAnglesAddress() { return g_addrUpdateLookAngles; }
 
 // Checks the eye-angle hook.
-bool ReplayViewReady() { return g_hookSetEyeAngles.Active(); }
+bool ViewReady() { return g_hookSetEyeAngles.Active(); }
+
+bool ApplyEyeAngles(void* pawn, float pitch, float yaw)
+{
+    if (!pawn || !ViewReady()) return false;
+    float angle[3] = { pitch, view_control::NormalizeYaw(yaw), 0.0F };
+    g_hookSetEyeAngles.CallOriginal(pawn, angle);
+    return true;
+}
 
 // Stops the affected replay on view failure.
 bool ApplyReplayEyeAngles(int slot, void* pawn, float pitch, float yaw)
 {
     if (!motion_recorder::IsReplaying(slot)) return false;
     const uint64_t generation = motion_recorder::PawnGeneration(slot);
-    const bool applied = ApplyReplayEyeAnglesInternal(pawn, pitch, yaw);
+    const bool applied = ApplyEyeAngles(pawn, pitch, yaw);
     if (generation != motion_recorder::PawnGeneration(slot)) return false;
     if (!applied)
     {
